@@ -28,6 +28,13 @@ return [
         'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
     ],
 
+    // Estudio IA (fotos de catálogo con Gemini). La clave también se puede guardar
+    // desde el panel; la de .env tiene prioridad.
+    'gemini' => [
+        'key' => env('GEMINI_API_KEY'),
+        'modelo' => env('GEMINI_IMAGE_MODEL', 'gemini-2.5-flash-image'),
+    ],
+
     'slack' => [
         'notifications' => [
             'bot_user_oauth_token' => env('SLACK_BOT_USER_OAUTH_TOKEN'),

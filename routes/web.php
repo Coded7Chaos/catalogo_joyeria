@@ -3,6 +3,7 @@
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\CatalogoController;
 use App\Http\Controllers\AdminController;
+use App\Http\Controllers\EstudioController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Middleware\IsAdmin;
 
@@ -67,6 +68,17 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
     // SEO
     Route::get('/seo', [AdminController::class, 'seo'])->name('admin.seo');
     Route::put('/seo', [AdminController::class, 'seoUpdate'])->name('admin.seo.update');
+
+    // Estudio IA (fotos de catálogo con Gemini)
+    Route::get('/estudio', [EstudioController::class, 'index'])->name('admin.estudio');
+    Route::post('/estudio/generar', [EstudioController::class, 'generar'])->name('admin.estudio.generar');
+    Route::delete('/estudio/imagenes/{nombre}', [EstudioController::class, 'eliminar'])->name('admin.estudio.eliminar');
+    Route::get('/estudio/botones', [EstudioController::class, 'acciones'])->name('admin.estudio.acciones');
+    Route::post('/estudio/botones', [EstudioController::class, 'accionStore'])->name('admin.estudio.acciones.store');
+    Route::put('/estudio/botones/{id}', [EstudioController::class, 'accionUpdate'])->name('admin.estudio.acciones.update');
+    Route::delete('/estudio/botones/{id}', [EstudioController::class, 'accionDestroy'])->name('admin.estudio.acciones.destroy');
+    Route::put('/estudio/ajustes', [EstudioController::class, 'ajustesUpdate'])->name('admin.estudio.ajustes');
+    Route::post('/estudio/probar', [EstudioController::class, 'probar'])->name('admin.estudio.probar');
 
     // Tags
     Route::get('/tags', [AdminController::class, 'tags'])->name('admin.tags');
