@@ -17,9 +17,12 @@ use RuntimeException;
  */
 class GeminiImagenes
 {
-    private const URL = 'https://generativelanguage.googleapis.com/v1beta';
-
     public const PROPORCIONES = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'];
+
+    private static function url(): string
+    {
+        return rtrim(config('services.gemini.url'), '/');
+    }
 
     public static function clave(): ?string
     {
@@ -85,7 +88,7 @@ class GeminiImagenes
         try {
             $respuesta = Http::withHeaders(['x-goog-api-key' => $clave])
                 ->timeout(170)
-                ->post(self::URL.'/models/'.self::modelo().':generateContent', [
+                ->post(self::url().'/models/'.self::modelo().':generateContent', [
                     'contents' => [['role' => 'user', 'parts' => $parts]],
                     'generationConfig' => $config,
                 ]);
@@ -131,7 +134,7 @@ class GeminiImagenes
         }
 
         try {
-            $respuesta = Http::withHeaders(['x-goog-api-key' => $clave])->timeout(20)->get(self::URL.'/models', ['pageSize' => 1000]);
+            $respuesta = Http::withHeaders(['x-goog-api-key' => $clave])->timeout(20)->get(self::url().'/models', ['pageSize' => 1000]);
         } catch (ConnectionException) {
             throw new RuntimeException('No se pudo conectar con Gemini.');
         }

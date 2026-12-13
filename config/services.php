@@ -33,6 +33,7 @@ return [
     'gemini' => [
         'key' => env('GEMINI_API_KEY'),
         'modelo' => env('GEMINI_IMAGE_MODEL', 'gemini-2.5-flash-image'),
+        'url' => env('GEMINI_API_URL', 'https://generativelanguage.googleapis.com/v1beta'),
     ],
 
     'slack' => [
