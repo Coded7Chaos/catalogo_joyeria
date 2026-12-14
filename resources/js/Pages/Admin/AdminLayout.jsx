@@ -11,7 +11,6 @@ const navItems = [
     { key: 'proveedores', label: 'Proveedores', href: '/admin/proveedores' },
     { key: 'usuarios', label: 'Usuarios', href: '/admin/usuarios' },
     { key: 'seo', label: 'SEO', href: '/admin/seo' },
-    { key: 'estudio', label: 'Estudio IA', href: '/admin/estudio' },
 ];
 
 export default function AdminLayout({ children, title = 'Admin', active = '' }) {
