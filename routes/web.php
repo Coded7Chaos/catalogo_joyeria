@@ -3,6 +3,7 @@
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\CatalogoController;
 use App\Http\Controllers\AdminController;
+use App\Http\Controllers\Admin\WhatsappAdminController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Middleware\IsAdmin;
 
@@ -13,6 +14,10 @@ Route::get('/categoria/{slug}', [CatalogoController::class, 'categoria'])->name(
 Route::get('/producto/{slug}', [CatalogoController::class, 'show'])->name('producto.show');
 // Old product links (/catalogo/15) redirect to the product's own URL.
 Route::get('/catalogo/{id}', [CatalogoController::class, 'showPorId'])->whereNumber('id')->name('catalogo.show');
+
+// WhatsApp Cloud API webhook (Meta calls it; protected by the signature, not by login)
+Route::get('/webhooks/whatsapp', [\App\Http\Controllers\WhatsappWebhookController::class, 'verificar'])->name('webhooks.whatsapp.verificar');
+Route::post('/webhooks/whatsapp', [\App\Http\Controllers\WhatsappWebhookController::class, 'recibir'])->name('webhooks.whatsapp');
 
 // SEO
 Route::get('/sitemap.xml', [CatalogoController::class, 'sitemap'])->name('sitemap');
@@ -79,6 +84,32 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
     Route::post('/proveedores', [AdminController::class, 'proveedorStore'])->name('admin.proveedores.store');
     Route::put('/proveedores/{id}', [AdminController::class, 'proveedorUpdate'])->name('admin.proveedores.update');
     Route::delete('/proveedores/{id}', [AdminController::class, 'proveedorDestroy'])->name('admin.proveedores.destroy');
+
+    // WhatsApp: chats, contactos, pedidos, QR de cobro e información del asistente
+    Route::prefix('whatsapp')->name('admin.whatsapp.')->controller(WhatsappAdminController::class)->group(function () {
+        Route::get('/', 'chats')->name('chats');
+        Route::get('/chats/{id}/mensajes', 'mensajes')->name('mensajes');
+        Route::post('/chats/{id}/mensajes', 'enviar')->name('enviar');
+        Route::post('/chats/{id}/modo', 'modo')->name('modo');
+        Route::get('/estado', 'estado')->name('estado');
+
+        Route::get('/contactos', 'contactos')->name('contactos');
+        Route::post('/contactos', 'contactoStore')->name('contactos.store');
+        Route::put('/contactos/{id}', 'contactoUpdate')->name('contactos.update');
+        Route::delete('/contactos/{id}', 'contactoDestroy')->name('contactos.destroy');
+
+        Route::get('/pedidos', 'pedidos')->name('pedidos');
+        Route::post('/pedidos/{id}/verificar', 'pedidoVerificar')->name('pedidos.verificar');
+        Route::post('/pedidos/{id}/cancelar', 'pedidoCancelar')->name('pedidos.cancelar');
+        Route::post('/pedidos/{id}/qr', 'pedidoQr')->name('pedidos.qr');
+
+        Route::get('/qr', 'qrs')->name('qr');
+        Route::post('/qr', 'qrStore')->name('qr.store');
+        Route::delete('/qr/{id}', 'qrDestroy')->name('qr.destroy');
+
+        Route::get('/ajustes', 'ajustes')->name('ajustes');
+        Route::put('/ajustes', 'ajustesUpdate')->name('ajustes.update');
+    });
 });
 
 require __DIR__ . '/auth.php';

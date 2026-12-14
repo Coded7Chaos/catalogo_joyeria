@@ -1,0 +1,32 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class WhatsappMensaje extends Model
+{
+    protected $table = 'whatsapp_mensajes';
+
+    protected $fillable = [
+        'id_contacto', 'wa_message_id', 'direccion', 'autor', 'tipo', 'texto', 'url_media',
+        'estado', 'error', 'id_admin',
+    ];
+
+    protected $appends = ['url_publica'];
+
+    public function getUrlPublicaAttribute(): ?string
+    {
+        return $this->url_media ? \Illuminate\Support\Facades\Storage::disk('public')->url($this->url_media) : null;
+    }
+
+    public function contacto()
+    {
+        return $this->belongsTo(WhatsappContacto::class, 'id_contacto');
+    }
+
+    public function admin()
+    {
+        return $this->belongsTo(Cliente::class, 'id_admin');
+    }
+}

@@ -12,7 +12,16 @@ class Venta extends Model
         'descuento_global',
         'url_comprobante',
         'estado',
-        'observaciones'
+        'observaciones',
+        'origen',
+        'id_contacto_whatsapp',
+        'id_qr',
+        'verificado_por',
+        'verificado_at',
+    ];
+
+    protected $casts = [
+        'verificado_at' => 'datetime',
     ];
 
     public function detallesVentas(){
@@ -21,6 +30,18 @@ class Venta extends Model
 
     public function cliente(){
         return $this->belongsTo(Cliente::class, 'id_cliente');
+    }
+
+    public function contactoWhatsapp(){
+        return $this->belongsTo(WhatsappContacto::class, 'id_contacto_whatsapp');
+    }
+
+    public function qr(){
+        return $this->belongsTo(QrCobro::class, 'id_qr');
+    }
+
+    public function verificador(){
+        return $this->belongsTo(Cliente::class, 'verificado_por');
     }
 
     
