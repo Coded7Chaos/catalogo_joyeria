@@ -5,6 +5,7 @@ namespace App\Mcp\Servers;
 use App\Mcp\CatalogoSchema;
 use App\Mcp\McpAccess;
 use App\Mcp\Tools\CatalogoTool;
+use App\Mcp\Tools\PrepararSubidaTool;
 use Laravel\Mcp\Server;
 
 class CatalogoServer extends Server
@@ -34,5 +35,6 @@ class CatalogoServer extends Server
             $this->tools[] = new CatalogoTool('seo', $action);
         }
         $this->tools[] = new CatalogoTool('imagenes', 'crear');
+        $this->tools[] = new PrepararSubidaTool;
     }
 }

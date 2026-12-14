@@ -52,7 +52,7 @@ class McpCatalogoTest extends TestCase
         $this->rpc('initialize', ['protocolVersion' => '2025-03-26', 'capabilities' => (object) [],
             'clientInfo' => ['name' => 'test', 'version' => '1']])->assertOk()->assertJsonPath('result.serverInfo.version', '1.0.0');
         $tools = $this->rpc('tools/list')->assertOk()->json('result.tools');
-        $this->assertCount(43, $tools);
+        $this->assertCount(44, $tools);
         $tools = collect($tools)->keyBy('name');
         $this->assertTrue($tools['productos_obtener']['annotations']['readOnlyHint']);
         $this->assertTrue($tools['productos_eliminar']['annotations']['destructiveHint']);
@@ -89,6 +89,7 @@ class McpCatalogoTest extends TestCase
         $this->assertCount(15, $names);
         $this->assertNotContains('productos_crear', $names);
         $this->assertNotContains('usuarios_listar', $names);
+        $this->assertNotContains('imagenes_preparar_subida', $names);
         $this->rpc('tools/call', ['name' => 'productos_crear', 'arguments' => ['datos' => ['nombre' => 'No']]], $read)->assertStatus(400);
         $write = $this->admin->createToken('write', ['mcp:read', 'mcp:write'])->plainTextToken;
         $this->rpc('tools/call', ['name' => 'productos_eliminar', 'arguments' => ['id' => 1, 'confirmar' => true]], $write)->assertStatus(400);
