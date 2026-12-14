@@ -34,7 +34,7 @@ class CatalogoTool extends Tool
             $this->description .= ' Incluye subcategorías: usa parent_id para indicar la categoría padre.';
         }
         if ($resource === 'imagenes') {
-            $this->description = 'Sube una foto en base64 al almacenamiento del catálogo y devuelve su URL para usarla en una variante o categoría.';
+            $this->description = 'Sube una imagen pequeña en base64 y devuelve su URL. Para fotos en archivos del equipo usa imagenes_preparar_subida.';
         }
     }
 

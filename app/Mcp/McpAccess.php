@@ -4,6 +4,7 @@ namespace App\Mcp;
 
 use App\Models\Cliente;
 use Illuminate\Auth\Access\AuthorizationException;
+use Laravel\Sanctum\NewAccessToken;
 use Laravel\Sanctum\PersonalAccessToken;
 
 class McpAccess
@@ -20,7 +21,12 @@ class McpAccess
 
     public function authorize(string $ability = 'mcp:read', bool $users = false): Cliente
     {
-        $token = $this->token();
+        return $this->authorizeToken($this->token(), $ability, $users);
+    }
+
+    /** Same checks as authorize(), for a token found some other way (signed upload links). */
+    public function authorizeToken(?PersonalAccessToken $token, string $ability = 'mcp:read', bool $users = false): Cliente
+    {
         $user = $token?->tokenable;
 
         if (! $token || ($token->expires_at && $token->expires_at->isPast())
@@ -31,5 +37,21 @@ class McpAccess
         }
 
         return $user;
+    }
+
+    /** Abilities for a new credential. Read-only can't be combined with deletions. */
+    public static function abilities(bool $readOnly = false, bool $delete = false, bool $users = false): array
+    {
+        return array_values(array_filter([
+            'mcp:read',
+            $readOnly ? null : 'mcp:write',
+            $delete ? 'mcp:delete' : null,
+            $users ? 'mcp:users' : null,
+        ]));
+    }
+
+    public static function createToken(Cliente $admin, string $name, int $days, array $abilities): NewAccessToken
+    {
+        return $admin->createToken($name, $abilities, now()->addDays($days));
     }
 }

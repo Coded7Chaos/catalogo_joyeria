@@ -57,15 +57,10 @@ class AdminController extends Controller
 
         // Photos are saved as a light WebP; if the server can't convert them, as they came.
         $archivo = $request->file('image');
-        if ($webp = ImagenOptimizada::webp($archivo->getRealPath())) {
-            $path = 'catalogo/'.Str::random(40).'.webp';
-            Storage::disk('public')->put($path, $webp);
-        } else {
-            $path = $archivo->store('catalogo', 'public');
-        }
+        $url = ImagenOptimizada::guardar($archivo->getRealPath(), $archivo->extension());
 
         return response()->json([
-            'url' => '/storage/' . $path,
+            'url' => $url,
         ]);
     }
 
