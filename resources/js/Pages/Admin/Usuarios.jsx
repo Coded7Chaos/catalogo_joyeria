@@ -15,9 +15,11 @@ export default function Usuarios({ usuarios, filtros }) {
     const searchTimeout = useRef(null);
 
     const [creating, setCreating] = useState(false);
+    const [resetting, setResetting] = useState(null);
 
     const form = useForm({ nombre: '', email: '', telefono: '', role: 'cliente' });
     const createForm = useForm(nuevoUsuarioVacio);
+    const passwordForm = useForm({ password: '', password_confirmation: '' });
 
     const buscar = (cambios) => {
         const params = { search: filtros.search || undefined, rol: filtros.rol || undefined, ...cambios };
@@ -49,6 +51,16 @@ export default function Usuarios({ usuarios, filtros }) {
     const submitForm = (e) => {
         e.preventDefault();
         form.put(`/admin/usuarios/${editing.id}`, { onSuccess: () => { setEditing(null); form.reset(); } });
+    };
+    const openReset = (u) => { setResetting(u); passwordForm.reset(); passwordForm.clearErrors(); };
+    const cancelReset = () => { setResetting(null); passwordForm.reset(); passwordForm.clearErrors(); };
+    const submitReset = (e) => {
+        e.preventDefault();
+        passwordForm.put(`/admin/usuarios/${resetting.id}/password`, {
+            preserveScroll: true,
+            onSuccess: () => { setResetting(null); passwordForm.reset(); },
+            onError: () => passwordForm.reset('password', 'password_confirmation'),
+        });
     };
     const handleDelete = (id) => router.delete(`/admin/usuarios/${id}`, { onSuccess: () => setDeleteConfirm(null) });
 
@@ -125,6 +137,11 @@ export default function Usuarios({ usuarios, filtros }) {
                                                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
                                                 </button>
                                                 {u.id !== auth.user?.id && (
+                                                    <button onClick={() => openReset(u)} className="text-joya-gray hover:text-joya-gold transition-colors p-1" title="Restablecer contraseña">
+                                                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" /></svg>
+                                                    </button>
+                                                )}
+                                                {u.id !== auth.user?.id && (
                                                     deleteConfirm === u.id ? (
                                                         <div className="flex items-center gap-1">
                                                             <button onClick={() => handleDelete(u.id)} className="text-xs bg-red-500 text-white px-2 py-1 rounded hover:bg-red-600">Si</button>
@@ -195,6 +212,39 @@ export default function Usuarios({ usuarios, filtros }) {
                                     {form.processing ? 'Guardando...' : 'Actualizar'}
                                 </button>
                                 <button type="button" onClick={cancelEdit} className="px-5 py-2.5 text-sm border border-joya-border text-joya-gray hover:bg-gray-50 transition-colors">Cancelar</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+            {resetting && (
+                <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={cancelReset}>
+                    <div className="bg-white rounded-lg w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-between px-6 py-4 border-b border-joya-border">
+                            <h3 className="font-semibold text-joya-black">Restablecer contraseña</h3>
+                            <button onClick={cancelReset} className="text-joya-gray hover:text-joya-black">
+                                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+                            </button>
+                        </div>
+                        <form onSubmit={submitReset} className="p-6 space-y-5">
+                            <p className="text-sm text-joya-gray">
+                                Pon una contraseña nueva para <span className="font-medium text-joya-black">{resetting.nombre}</span> ({resetting.email}). No hace falta su contraseña anterior.
+                            </p>
+                            <div>
+                                <label className="text-sm font-medium text-joya-black block mb-1.5">Nueva contraseña</label>
+                                <PasswordInput value={passwordForm.data.password} onChange={(e) => passwordForm.setData('password', e.target.value)} className={inputClass} placeholder="Mínimo 8 caracteres" autoComplete="new-password" autoFocus />
+                                {passwordForm.errors.password && <p className="text-red-500 text-xs mt-1">{passwordForm.errors.password}</p>}
+                            </div>
+                            <div>
+                                <label className="text-sm font-medium text-joya-black block mb-1.5">Confirmar contraseña</label>
+                                <PasswordInput value={passwordForm.data.password_confirmation} onChange={(e) => passwordForm.setData('password_confirmation', e.target.value)} className={inputClass} placeholder="Repite la contraseña" autoComplete="new-password" />
+                            </div>
+                            <p className="text-xs text-joya-gray">Comparte la contraseña con la persona; luego puede cambiarla desde "Mi cuenta".</p>
+                            <div className="flex gap-3 pt-2">
+                                <button type="submit" disabled={passwordForm.processing} className="flex-1 rounded-full bg-vino text-white py-2.5 text-sm font-semibold uppercase tracking-wider hover:bg-vino-deep transition-colors disabled:opacity-50">
+                                    {passwordForm.processing ? 'Guardando...' : 'Restablecer'}
+                                </button>
+                                <button type="button" onClick={cancelReset} className="px-5 py-2.5 text-sm border border-joya-border text-joya-gray hover:bg-gray-50 transition-colors">Cancelar</button>
                             </div>
                         </form>
                     </div>
