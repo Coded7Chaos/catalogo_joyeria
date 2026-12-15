@@ -130,7 +130,9 @@ function Conversacion({ inicial }) {
         return () => clearInterval(timer);
     }, [contacto.id, datos.mensajes]);
 
-    useEffect(() => fin.current?.scrollIntoView({ block: 'end' }), [mensajes.length]);
+    useEffect(() => {
+        fin.current?.scrollIntoView({ block: 'end', inline: 'nearest' });
+    }, [mensajes.length]);
 
     const enviar = (e) => {
         e.preventDefault();
