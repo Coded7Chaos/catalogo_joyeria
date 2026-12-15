@@ -11,6 +11,7 @@ const navItems = [
     { key: 'proveedores', label: 'Proveedores', href: '/admin/proveedores' },
     { key: 'usuarios', label: 'Usuarios', href: '/admin/usuarios' },
     { key: 'seo', label: 'SEO', href: '/admin/seo' },
+    { key: 'whatsapp', label: 'WhatsApp', href: '/admin/whatsapp' },
     { key: 'mcp', label: 'MCP', href: '/admin/mcp' },
 ];
 
