@@ -13,21 +13,35 @@ use Throwable;
  */
 class AsistenteVentas
 {
-    private const MAX_VUELTAS = 6;
+    private const MAX_VUELTAS = 5;
 
     public function __construct(
         private ClienteClaude $claude,
         private Mensajeria $mensajeria,
         private Catalogo $catalogo,
         private Pedidos $pedidos,
+        private Control $control,
     ) {
     }
 
-    /** Replies to the chat if its last message is the customer's and the bot is in charge. */
-    public function responder(WhatsappContacto $contacto): void
+    /**
+     * Replies to the chat if its last message is the customer's and the bot is in charge.
+     * $manual: a person pressed "Responder con el bot", so opening hours and approval don't apply.
+     */
+    public function responder(WhatsappContacto $contacto, bool $manual = false): void
     {
         $contacto->refresh();
         if (! $contacto->atiendeBot() || ! $contacto->ventana_abierta) {
+            return;
+        }
+
+        $motivo = $this->control->motivoParaNoResponder($contacto, $manual);
+        if ($motivo !== null) {
+            // A chat that used up its daily replies goes to a person, so somebody sees it.
+            if ($motivo === $this->control->limiteDelChat($contacto)) {
+                $this->pasarAPersona($contacto, $motivo);
+            }
+
             return;
         }
 
@@ -49,6 +63,7 @@ class AsistenteVentas
 
         if (filled($texto)) {
             $this->mensajeria->enviarTexto($contacto, $texto, 'bot');
+            $this->control->registrarRespuesta();
         }
     }
 
@@ -64,6 +79,7 @@ class AsistenteVentas
 
         for ($vuelta = 0; $vuelta < self::MAX_VUELTAS; $vuelta++) {
             $respuesta = $this->claude->crear($sistema, $mensajes, $herramientas);
+            $this->control->registrarLlamada($respuesta['uso'] ?? []);
 
             if ($respuesta['stop_reason'] === 'refusal') {
                 $this->pasarAPersona($contacto, 'El asistente no quiso responder este mensaje.');
@@ -193,6 +209,11 @@ class AsistenteVentas
     private function describir(WhatsappMensaje $m): string
     {
         $texto = trim((string) $m->texto);
+        // Very long messages are cut: they cost tokens and a sales chat never needs them whole.
+        $maximo = config('chatbot.claude.max_caracteres_mensaje');
+        if ($m->direccion === 'entrante' && $maximo > 0 && mb_strlen($texto) > $maximo) {
+            $texto = mb_substr($texto, 0, $maximo).' […mensaje recortado]';
+        }
 
         if ($m->direccion === 'entrante') {
             return match ($m->tipo) {

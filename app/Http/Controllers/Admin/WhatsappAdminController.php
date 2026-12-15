@@ -3,11 +3,13 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\ResponderWhatsapp;
 use App\Models\Ajuste;
 use App\Models\QrCobro;
 use App\Models\Venta;
 use App\Models\WhatsappContacto;
 use App\Services\Chatbot\Ajustes;
+use App\Services\Chatbot\Control;
 use App\Services\Chatbot\Mensajeria;
 use App\Services\Chatbot\Pedidos;
 use Illuminate\Http\Request;
@@ -21,7 +23,7 @@ use InvalidArgumentException;
  */
 class WhatsappAdminController extends Controller
 {
-    public function __construct(private Mensajeria $mensajeria, private Pedidos $pedidos)
+    public function __construct(private Mensajeria $mensajeria, private Pedidos $pedidos, private Control $control)
     {
     }
 
@@ -92,9 +94,66 @@ class WhatsappAdminController extends Controller
         $contacto->update([
             'modo' => $datos['modo'],
             'motivo_humano' => $datos['modo'] === 'humano' ? 'Tomado por '.$request->user()->nombre : null,
+            // Handing the chat to the bot is also approving it.
+            ...($datos['modo'] === 'bot' ? ['aprobacion' => 'aprobado'] : []),
         ]);
 
         return back()->with('status', $datos['modo'] === 'bot' ? 'El asistente vuelve a responder este chat.' : 'Tomaste el control de este chat.');
+    }
+
+    /** Approve a new chat (and let the bot answer it now), ignore it as spam, or put it back to pending. */
+    public function aprobacion(Request $request, int $id)
+    {
+        $contacto = WhatsappContacto::findOrFail($id);
+        $datos = $request->validate(['aprobacion' => 'required|in:aprobado,bloqueado,pendiente']);
+
+        $contacto->update(['aprobacion' => $datos['aprobacion']] + ($datos['aprobacion'] === 'aprobado' ? ['modo' => 'bot', 'motivo_humano' => null] : []));
+
+        if ($datos['aprobacion'] === 'aprobado') {
+            return $this->responderAhora($contacto, 'Chat aprobado.');
+        }
+
+        return back()->with('status', $datos['aprobacion'] === 'bloqueado'
+            ? 'Chat ignorado: el bot no le responderá. Los mensajes se siguen guardando.'
+            : 'El chat volvió a quedar pendiente de aprobación.');
+    }
+
+    /** "Responder con el bot": Claude answers the last message now, even outside opening hours. */
+    public function responder(int $id)
+    {
+        $contacto = WhatsappContacto::findOrFail($id);
+        $contacto->update(['modo' => 'bot', 'motivo_humano' => null, 'aprobacion' => 'aprobado']);
+
+        return $this->responderAhora($contacto, '');
+    }
+
+    /** Quick switch for the bot's replies, from the chat page. */
+    public function encendido(Request $request)
+    {
+        $datos = $request->validate(['activo' => 'required|boolean']);
+        Ajuste::guardar(['chatbot_respuestas_activas' => $datos['activo'] ? '1' : '0']);
+
+        return back()->with('status', $datos['activo'] ? 'Respuestas del bot encendidas.' : 'Respuestas del bot apagadas: los mensajes se guardan y nadie responde solo.');
+    }
+
+    private function responderAhora(WhatsappContacto $contacto, string $prefijo)
+    {
+        $motivo = $this->control->motivoParaNoResponder($contacto->fresh(), true);
+        $ultimo = $contacto->mensajes()->latest('id')->first();
+
+        if ($motivo !== null) {
+            return back()->with('status', trim($prefijo.' El bot no responderá ahora: '.$motivo));
+        }
+        if (! $ultimo || $ultimo->direccion !== 'entrante') {
+            return back()->with('status', trim($prefijo.' El bot responderá cuando el cliente vuelva a escribir.'));
+        }
+        if (! $contacto->ventana_abierta) {
+            return back()->with('status', trim($prefijo.' Pasaron más de 24 horas: el bot responderá cuando el cliente vuelva a escribir.'));
+        }
+
+        ResponderWhatsapp::dispatch($contacto->id, true)->afterResponse();
+
+        return back()->with('status', trim($prefijo.' El bot está respondiendo; su mensaje aparece en unos segundos.'));
     }
 
     // ── Contactos ────────────────────────────────────────────────────────
@@ -128,7 +187,8 @@ class WhatsappAdminController extends Controller
             return back()->withErrors(['wa_id' => 'Ese número ya está en tus contactos.']);
         }
 
-        WhatsappContacto::create($datos);
+        // Numbers saved by hand are known people, so the bot may answer them without approval.
+        WhatsappContacto::create($datos + ['aprobacion' => 'aprobado']);
 
         return back()->with('status', 'Contacto guardado.');
     }
@@ -271,6 +331,8 @@ class WhatsappAdminController extends Controller
     {
         return Inertia::render('Admin/Whatsapp/Ajustes', [
             'ajustes' => Ajustes::todos(),
+            'uso' => $this->control->resumenUso(),
+            'zona' => config('chatbot.zona_horaria'),
             'webhook' => route('webhooks.whatsapp'),
             'configuracion' => $this->estadoConfiguracion(),
             'moneda' => config('chatbot.moneda'),
@@ -282,6 +344,14 @@ class WhatsappAdminController extends Controller
         $reglas = collect(Ajustes::CLAVES)->mapWithKeys(fn ($v, $clave) => [$clave => 'nullable|string|max:5000'])->all();
         $reglas['chatbot_costo_envio'] = 'nullable|numeric|min:0';
         $reglas['chatbot_envio_gratis_desde'] = 'nullable|numeric|min:0';
+        foreach (['chatbot_respuestas_activas', 'chatbot_requiere_aprobacion', 'chatbot_horario_activo'] as $clave) {
+            $reglas[$clave] = 'nullable|in:0,1';
+        }
+        $reglas['chatbot_horario_desde'] = ['nullable', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'];
+        $reglas['chatbot_horario_hasta'] = ['nullable', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'];
+        $reglas['chatbot_horario_dias'] = ['nullable', 'regex:/^[1-7](,[1-7])*$/'];
+        $reglas['chatbot_max_respuestas_chat_dia'] = 'nullable|integer|min:0|max:1000';
+        $reglas['chatbot_max_respuestas_dia'] = 'nullable|integer|min:0|max:100000';
 
         $datos = $request->validate($reglas);
         Ajuste::guardar(collect($datos)->map(fn ($v) => (string) ($v ?? ''))->all());
@@ -301,7 +371,7 @@ class WhatsappAdminController extends Controller
             ->withCount(['ventas as pedidos_pendientes' => fn ($v) => $v->where('estado', 'pendiente')])
             ->addSelect(['ultimo_texto' => \App\Models\WhatsappMensaje::select('texto')
                 ->whereColumn('id_contacto', 'whatsapp_contactos.id')->latest('id')->limit(1)])
-            ->orderByRaw("CASE WHEN modo = 'humano' AND no_leidos > 0 THEN 0 ELSE 1 END")
+            ->orderByRaw("CASE WHEN aprobacion = 'pendiente' AND no_leidos > 0 THEN 0 WHEN modo = 'humano' AND no_leidos > 0 THEN 1 WHEN aprobacion = 'bloqueado' THEN 3 ELSE 2 END")
             ->orderByDesc('ultimo_mensaje_at')
             ->limit(200)
             ->get()
@@ -310,6 +380,7 @@ class WhatsappAdminController extends Controller
                 'nombre' => $c->nombre_visible,
                 'wa_id' => $c->wa_id,
                 'modo' => $c->modo,
+                'aprobacion' => $c->aprobacion,
                 'motivo_humano' => $c->motivo_humano,
                 'no_leidos' => $c->no_leidos,
                 'pedidos_pendientes' => $c->pedidos_pendientes,
@@ -326,7 +397,9 @@ class WhatsappAdminController extends Controller
             ->get()->sortBy('id')->values();
 
         return [
-            'contacto' => $contacto->fresh()->only(['id', 'wa_id', 'nombre', 'nombre_perfil', 'notas', 'modo', 'motivo_humano', 'nombre_visible', 'ventana_abierta', 'ultimo_entrante_at']),
+            'contacto' => $contacto->fresh()->only(['id', 'wa_id', 'nombre', 'nombre_perfil', 'notas', 'modo', 'aprobacion', 'motivo_humano', 'nombre_visible', 'ventana_abierta', 'ultimo_entrante_at']),
+            // Why the bot would not answer this chat on its own right now (null: it would).
+            'pausa_bot' => $this->control->motivoParaNoResponder($contacto->fresh()),
             'mensajes' => $mensajes->map(fn ($m) => [
                 'id' => $m->id,
                 'direccion' => $m->direccion,
@@ -394,6 +467,9 @@ class WhatsappAdminController extends Controller
             'whatsapp_app_secret' => filled(config('chatbot.whatsapp.app_secret')),
             'anthropic_api_key' => filled(config('chatbot.claude.api_key')),
             'activo' => (bool) config('chatbot.activo'),
+            'encendido' => $this->control->encendido(),
+            'dentro_de_horario' => $this->control->dentroDeHorario(),
+            'limite_global' => $this->control->limiteGlobal(),
             'modelo' => config('chatbot.claude.modelo'),
         ];
     }

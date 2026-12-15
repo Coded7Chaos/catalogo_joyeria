@@ -23,6 +23,42 @@ function AvisoConfiguracion({ configuracion }) {
     );
 }
 
+function ControlBot({ configuracion }) {
+    const encendido = configuracion.encendido;
+    const cambiar = () => router.post('/admin/whatsapp/encendido', { activo: !encendido }, { preserveScroll: true });
+    let detalle = 'Responde solo los chats aprobados.';
+    if (!configuracion.activo) detalle = 'Apagado en el servidor (CHATBOT_ACTIVO=false).';
+    else if (!encendido) detalle = 'Los mensajes se guardan, pero Claude no responde ninguno.';
+    else if (configuracion.limite_global) detalle = configuracion.limite_global;
+    else if (!configuracion.dentro_de_horario) detalle = 'Fuera del horario de respuesta: responde solo si presionas "Responder con el bot".';
+
+    return (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-joya-border bg-white px-4 py-3">
+            <div className="text-sm">
+                <span className="font-medium text-tinta">Respuestas del bot: </span>
+                <span className={encendido ? 'text-emerald-700' : 'text-red-700'}>{encendido ? 'encendidas' : 'apagadas'}</span>
+                <span className="ml-2 text-xs text-joya-gray">{detalle}</span>
+            </div>
+            <div className="flex items-center gap-3">
+                <Link href="/admin/whatsapp/ajustes" className="text-xs text-joya-gray underline underline-offset-4 hover:text-vino">
+                    Horario y límites
+                </Link>
+                <button
+                    type="button"
+                    role="switch"
+                    aria-checked={encendido}
+                    aria-label="Encender o apagar las respuestas del bot"
+                    disabled={!configuracion.activo}
+                    onClick={cambiar}
+                    className={`relative h-6 w-11 rounded-full transition-colors disabled:opacity-40 ${encendido ? 'bg-emerald-500' : 'bg-gray-300'}`}
+                >
+                    <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${encendido ? 'left-[22px]' : 'left-0.5'}`} />
+                </button>
+            </div>
+        </div>
+    );
+}
+
 function ListaChats({ contactos, seleccionadoId, filtro }) {
     const [q, setQ] = useState(filtro ?? '');
 
@@ -55,7 +91,9 @@ function ListaChats({ contactos, seleccionadoId, filtro }) {
                                 {c.no_leidos > 0 && <span className="grid h-5 min-w-5 place-items-center rounded-full bg-vino px-1.5 text-[11px] text-white">{c.no_leidos}</span>}
                             </div>
                             <div className="mt-1 flex flex-wrap gap-1">
-                                {c.modo === 'humano' ? (
+                                {c.aprobacion === 'pendiente' && <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] uppercase tracking-wider text-violet-800">Por aprobar</span>}
+                                {c.aprobacion === 'bloqueado' && <span className="rounded-full bg-gray-200 px-2 py-0.5 text-[10px] uppercase tracking-wider text-gray-600">Ignorado</span>}
+                                {c.aprobacion !== 'aprobado' ? null : c.modo === 'humano' ? (
                                     <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] uppercase tracking-wider text-amber-800">Persona</span>
                                 ) : (
                                     <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] uppercase tracking-wider text-emerald-700">Bot</span>
@@ -121,7 +159,7 @@ function Conversacion({ inicial }) {
                     const nuevos = data.mensajes.filter((m) => !ids.has(m.id));
                     // Delivery ticks change on messages we already have.
                     const actualizados = prev.mensajes.map((m) => data.mensajes.find((n) => n.id === m.id) ?? m);
-                    return { ...prev, contacto: data.contacto, pedidos: data.pedidos, mensajes: [...actualizados, ...nuevos] };
+                    return { ...prev, contacto: data.contacto, pedidos: data.pedidos, pausa_bot: data.pausa_bot, mensajes: [...actualizados, ...nuevos] };
                 });
             } catch {
                 // Try again on the next tick.
@@ -147,6 +185,9 @@ function Conversacion({ inicial }) {
     };
 
     const cambiarModo = (modo) => router.post(`/admin/whatsapp/chats/${contacto.id}/modo`, { modo }, { preserveScroll: true });
+    const cambiarAprobacion = (aprobacion) => router.post(`/admin/whatsapp/chats/${contacto.id}/aprobacion`, { aprobacion }, { preserveScroll: true });
+    const responderConBot = () => router.post(`/admin/whatsapp/chats/${contacto.id}/responder`, {}, { preserveScroll: true });
+    const esperaRespuesta = contacto.ventana_abierta && mensajes.at(-1)?.direccion === 'entrante';
 
     return (
         <section className={`${tarjeta} flex h-[calc(100vh-15rem)] min-h-[420px] flex-col overflow-hidden`}>
@@ -158,18 +199,53 @@ function Conversacion({ inicial }) {
                         {contacto.nombre_perfil && contacto.nombre_perfil !== contacto.nombre_visible && <> · en WhatsApp: {contacto.nombre_perfil}</>}
                     </div>
                 </div>
-                {contacto.modo === 'bot' ? (
-                    <button onClick={() => cambiarModo('humano')} className={botonSuave}>
-                        Tomar el control
-                    </button>
-                ) : (
-                    <button onClick={() => cambiarModo('bot')} className={botonSuave}>
-                        Devolver al bot
-                    </button>
-                )}
+                <div className="flex flex-wrap gap-2">
+                    {contacto.aprobacion === 'aprobado' && esperaRespuesta && (
+                        <button onClick={responderConBot} className={botonSuave} title="Claude responde el último mensaje ahora, aunque esté fuera de horario">
+                            Responder con el bot
+                        </button>
+                    )}
+                    {contacto.aprobacion === 'aprobado' &&
+                        (contacto.modo === 'bot' ? (
+                            <button onClick={() => cambiarModo('humano')} className={botonSuave}>
+                                Tomar el control
+                            </button>
+                        ) : (
+                            <button onClick={() => cambiarModo('bot')} className={botonSuave}>
+                                Devolver al bot
+                            </button>
+                        ))}
+                </div>
             </header>
 
-            {contacto.modo === 'humano' && (
+            {contacto.aprobacion === 'pendiente' && (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-violet-200 bg-violet-50 px-5 py-3 text-sm text-violet-900">
+                    <span>Chat nuevo. Claude no responde hasta que lo apruebes. Revisa que sea un cliente real.</span>
+                    <span className="flex gap-2">
+                        <button onClick={() => cambiarAprobacion('aprobado')} className={boton}>
+                            Aprobar y que responda el bot
+                        </button>
+                        <button onClick={() => cambiarAprobacion('bloqueado')} className={botonSuave}>
+                            Ignorar
+                        </button>
+                    </span>
+                </div>
+            )}
+
+            {contacto.aprobacion === 'bloqueado' && (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-joya-border bg-humo px-5 py-2 text-xs text-joya-gray">
+                    <span>Chat ignorado: Claude nunca le responde. Puedes responder tú a mano.</span>
+                    <button onClick={() => cambiarAprobacion('pendiente')} className="text-vino underline underline-offset-4">
+                        Dejar de ignorar
+                    </button>
+                </div>
+            )}
+
+            {contacto.aprobacion === 'aprobado' && contacto.modo === 'bot' && datos.pausa_bot && (
+                <div className="border-b border-sky-200 bg-sky-50 px-5 py-2 text-xs text-sky-800">El bot no responde solo ahora: {datos.pausa_bot}</div>
+            )}
+
+            {contacto.aprobacion === 'aprobado' && contacto.modo === 'humano' && (
                 <div className="border-b border-amber-200 bg-amber-50 px-5 py-2 text-xs text-amber-800">
                     Atiende una persona: el bot no responde este chat.{contacto.motivo_humano && <> Motivo: {contacto.motivo_humano}</>}
                 </div>
@@ -252,6 +328,7 @@ export default function Chats({ contactos: iniciales, seleccionado, filtro, conf
     return (
         <WhatsappLayout activa="chats" titulo="Chats de WhatsApp" descripcion="Lo que escriben los clientes y lo que responde el bot. Puedes responder tú y tomar el control de cualquier chat.">
             <AvisoConfiguracion configuracion={configuracion} />
+            <ControlBot configuracion={configuracion} />
             <div className="grid gap-4 lg:grid-cols-[340px_1fr]">
                 <ListaChats contactos={contactos} seleccionadoId={seleccionado?.contacto.id} filtro={filtro} />
                 {seleccionado ? (

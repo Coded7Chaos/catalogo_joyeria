@@ -26,7 +26,115 @@ function Estado({ ok, nombre }) {
     );
 }
 
-export default function Ajustes({ ajustes, webhook, configuracion, moneda }) {
+const DIAS = [
+    ['1', 'Lun'],
+    ['2', 'Mar'],
+    ['3', 'Mié'],
+    ['4', 'Jue'],
+    ['5', 'Vie'],
+    ['6', 'Sáb'],
+    ['7', 'Dom'],
+];
+
+function Interruptor({ form, clave, etiqueta, ayuda }) {
+    const activo = form.data[clave] === '1';
+    return (
+        <label className="flex cursor-pointer items-start justify-between gap-4">
+            <span>
+                <span className="block text-sm font-medium text-joya-black">{etiqueta}</span>
+                {ayuda && <span className="mt-0.5 block text-[11px] text-joya-gray">{ayuda}</span>}
+            </span>
+            <input type="checkbox" className="mt-1 h-4 w-4 accent-vino" checked={activo} onChange={(e) => form.setData(clave, e.target.checked ? '1' : '0')} />
+        </label>
+    );
+}
+
+function ControlDelBot({ form, zona }) {
+    const dias = (form.data.chatbot_horario_dias || '').split(',').filter(Boolean);
+    const cambiarDia = (d) => {
+        const nuevos = dias.includes(d) ? dias.filter((x) => x !== d) : [...dias, d];
+        form.setData('chatbot_horario_dias', nuevos.sort().join(','));
+    };
+
+    return (
+        <div className="space-y-4 rounded-xl border border-joya-border bg-humo/50 p-5">
+            <div>
+                <h2 className="text-lg font-medium text-tinta">Control del bot</h2>
+                <p className="mt-0.5 text-xs text-joya-gray">Cuándo y cuánto puede responder Claude. Los mensajes siempre se guardan, aunque el bot no responda.</p>
+            </div>
+            <Interruptor form={form} clave="chatbot_respuestas_activas" etiqueta="Respuestas del bot encendidas" ayuda="Apagado: Claude no responde ningún chat (no se gasta nada)." />
+            <Interruptor
+                form={form}
+                clave="chatbot_requiere_aprobacion"
+                etiqueta="Aprobar cada chat nuevo antes de que responda"
+                ayuda="Un número que escribe por primera vez queda 'Por aprobar' hasta que presiones 'Aprobar y que responda el bot'."
+            />
+            <Interruptor form={form} clave="chatbot_horario_activo" etiqueta="Responder solo en un horario" ayuda={`Fuera de horario el bot no responde solo. Hora de ${zona}.`} />
+            {form.data.chatbot_horario_activo === '1' && (
+                <div className="space-y-3 pl-1">
+                    <div className="flex flex-wrap gap-1.5">
+                        {DIAS.map(([d, nombre]) => (
+                            <button
+                                key={d}
+                                type="button"
+                                onClick={() => cambiarDia(d)}
+                                className={`rounded-full border px-3 py-1 text-xs ${dias.includes(d) ? 'border-vino bg-vino text-white' : 'border-joya-border text-joya-gray'}`}
+                            >
+                                {nombre}
+                            </button>
+                        ))}
+                    </div>
+                    <div className="flex items-center gap-2 text-sm">
+                        <span>De</span>
+                        <input type="time" value={form.data.chatbot_horario_desde} onChange={(e) => form.setData('chatbot_horario_desde', e.target.value)} className={`${input} w-32`} />
+                        <span>a</span>
+                        <input type="time" value={form.data.chatbot_horario_hasta} onChange={(e) => form.setData('chatbot_horario_hasta', e.target.value)} className={`${input} w-32`} />
+                    </div>
+                    {form.errors.chatbot_horario_desde && <p className="text-xs text-red-500">Revisa la hora de inicio.</p>}
+                    {form.errors.chatbot_horario_hasta && <p className="text-xs text-red-500">Revisa la hora de fin.</p>}
+                </div>
+            )}
+            <div className="grid gap-4 sm:grid-cols-2">
+                <Campo form={form} clave="chatbot_max_respuestas_chat_dia" etiqueta="Máximo de respuestas por chat al día" tipo="number" ayuda="Al llegar, el chat pasa a una persona. 0 = sin límite." />
+                <Campo form={form} clave="chatbot_max_respuestas_dia" etiqueta="Máximo de respuestas al día (todos los chats)" tipo="number" ayuda="Al llegar, el bot deja de responder hasta mañana. 0 = sin límite." />
+            </div>
+        </div>
+    );
+}
+
+function numero(n) {
+    return Number(n || 0).toLocaleString('es-BO');
+}
+
+function Consumo({ uso }) {
+    const fila = (titulo, d) => (
+        <div className="rounded-lg bg-humo px-3 py-2.5">
+            <div className="text-[11px] uppercase tracking-wider text-joya-gray">{titulo}</div>
+            <div className="mt-0.5 text-lg font-medium text-tinta">{d.costo === null ? '—' : `US$ ${Number(d.costo).toFixed(d.costo < 1 ? 4 : 2)}`}</div>
+            <div className="text-[11px] text-joya-gray">
+                {numero(d.respuestas)} respuestas · {numero(d.llamadas)} llamadas
+            </div>
+            <div className="text-[11px] text-joya-gray">
+                {numero(d.tokens_entrada)} tokens de entrada · {numero(d.tokens_salida)} de salida · {numero(d.tokens_cache_lectura)} leídos del caché
+            </div>
+        </div>
+    );
+
+    return (
+        <div className={`${tarjeta} p-6`}>
+            <h2 className="text-lg font-medium text-tinta">Consumo de la API de Claude</h2>
+            <p className="mt-1 text-xs text-joya-gray">
+                Estimado con los precios de <code>{uso.modelo}</code>. El monto real lo cobra Anthropic en console.anthropic.com.
+            </p>
+            <div className="mt-3 grid gap-2">
+                {fila('Hoy', uso.hoy)}
+                {fila('Este mes', uso.mes)}
+            </div>
+        </div>
+    );
+}
+
+export default function Ajustes({ ajustes, uso, zona, webhook, configuracion, moneda }) {
     const form = useForm(ajustes);
     const [copiado, setCopiado] = useState(false);
 
@@ -40,6 +148,8 @@ export default function Ajustes({ ajustes, webhook, configuracion, moneda }) {
                     }}
                     className={`${tarjeta} space-y-5 p-6`}
                 >
+                    <ControlDelBot form={form} zona={zona} />
+                    <h2 className="pt-2 text-lg font-medium text-tinta">Información de la tienda</h2>
                     <Campo form={form} clave="chatbot_nombre_tienda" etiqueta="Nombre de la tienda" filas={1} />
                     <Campo form={form} clave="chatbot_presentacion" etiqueta="Sobre la tienda" ayuda="Qué venden, de qué materiales, qué los hace distintos." />
                     <Campo form={form} clave="chatbot_horario" etiqueta="Horario, dirección y contacto" />
@@ -60,6 +170,7 @@ export default function Ajustes({ ajustes, webhook, configuracion, moneda }) {
                 </form>
 
                 <aside className="space-y-6 self-start">
+                    <Consumo uso={uso} />
                     <div className={`${tarjeta} p-6`}>
                         <h2 className="text-lg font-medium text-tinta">URL del webhook</h2>
                         <p className="mt-1 text-xs text-joya-gray">Pégala en Meta for Developers, en tu app, WhatsApp, Configuración, Webhook. Suscríbete al campo messages.</p>

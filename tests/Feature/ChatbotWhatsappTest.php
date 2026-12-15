@@ -51,6 +51,9 @@ class ChatbotWhatsappTest extends TestCase
         $this->claude = new FakeClaude();
         $this->app->instance(ClienteClaude::class, $this->claude);
 
+        // Most tests check what the bot says, so new chats don't wait for approval here.
+        Ajuste::guardar(['chatbot_requiere_aprobacion' => '0']);
+
         $categoria = Categoria::create(['categoria' => 'Anillos', 'slug' => 'anillos']);
         $producto = Producto::create(['nombre' => 'Anillo Luna de plata', 'id_categoria' => $categoria->id, 'descripcion' => 'Plata 925']);
         $this->anillo = Variante::create(['sku' => 'AN-01', 'id_producto' => $producto->id, 'precio' => 150, 'stock' => 5]);
@@ -348,6 +351,97 @@ class ChatbotWhatsappTest extends TestCase
         $sistema = $this->claude->llamadas[0]['sistema'][0];
         $this->assertStringContainsString('Qué Elegancia', $sistema);
         $this->assertStringContainsString('Enviamos a toda Bolivia por courier.', $sistema);
+    }
+
+    // ── Control del bot ──────────────────────────────────────────────────
+
+    public function test_a_new_chat_waits_for_approval_and_claude_is_not_called(): void
+    {
+        Ajuste::guardar(['chatbot_requiere_aprobacion' => '1']);
+
+        $this->webhook([$this->texto('Hola, tienen anillos?')])->assertOk();
+
+        $contacto = WhatsappContacto::firstWhere('wa_id', '59170000001');
+        $this->assertSame('pendiente', $contacto->aprobacion);
+        $this->assertCount(0, $this->claude->llamadas);
+        $this->assertSame([], $this->enviosWhatsapp());
+    }
+
+    public function test_approving_a_chat_lets_the_bot_answer_the_waiting_message(): void
+    {
+        Ajuste::guardar(['chatbot_requiere_aprobacion' => '1']);
+        $this->webhook([$this->texto('Hola, tienen anillos?')]);
+        $contacto = WhatsappContacto::firstWhere('wa_id', '59170000001');
+        $this->claude->respuestas = [FakeClaude::texto('¡Hola! Sí, tenemos el Anillo Luna de plata.')];
+
+        $this->actingAs($this->admin())->post("/admin/whatsapp/chats/{$contacto->id}/aprobacion", ['aprobacion' => 'aprobado'])
+            ->assertSessionHasNoErrors();
+
+        $this->assertSame('aprobado', $contacto->fresh()->aprobacion);
+        $this->assertCount(1, $this->claude->llamadas);
+        $this->assertDatabaseHas('whatsapp_mensajes', ['autor' => 'bot', 'texto' => '¡Hola! Sí, tenemos el Anillo Luna de plata.']);
+    }
+
+    public function test_an_ignored_chat_never_reaches_claude(): void
+    {
+        WhatsappContacto::create(['wa_id' => '59170000001', 'aprobacion' => 'bloqueado']);
+
+        $this->webhook([$this->texto('Compra seguidores baratos!!!')]);
+
+        $this->assertCount(0, $this->claude->llamadas);
+        $this->assertDatabaseHas('whatsapp_mensajes', ['texto' => 'Compra seguidores baratos!!!']);
+    }
+
+    public function test_the_switch_turns_off_every_reply(): void
+    {
+        $this->actingAs($this->admin())->post('/admin/whatsapp/encendido', ['activo' => false])->assertSessionHasNoErrors();
+
+        $this->webhook([$this->texto('hola')]);
+
+        $this->assertCount(0, $this->claude->llamadas);
+    }
+
+    public function test_outside_opening_hours_only_the_manual_button_answers(): void
+    {
+        $this->travelTo(now('America/La_Paz')->setTime(23, 30));
+        Ajuste::guardar(['chatbot_horario_activo' => '1', 'chatbot_horario_desde' => '09:00', 'chatbot_horario_hasta' => '21:00']);
+
+        $this->webhook([$this->texto('hola')]);
+        $this->assertCount(0, $this->claude->llamadas);
+
+        $contacto = WhatsappContacto::firstWhere('wa_id', '59170000001');
+        $this->claude->respuestas = [FakeClaude::texto('¡Hola! ¿En qué te ayudo?')];
+        $this->actingAs($this->admin())->post("/admin/whatsapp/chats/{$contacto->id}/responder");
+
+        $this->assertCount(1, $this->claude->llamadas);
+        $this->assertDatabaseHas('whatsapp_mensajes', ['autor' => 'bot', 'texto' => '¡Hola! ¿En qué te ayudo?']);
+    }
+
+    public function test_a_chat_that_reaches_its_daily_limit_goes_to_a_person(): void
+    {
+        Ajuste::guardar(['chatbot_max_respuestas_chat_dia' => '1']);
+        $this->claude->respuestas = [FakeClaude::texto('Hola, ¿qué buscas?')];
+
+        $this->webhook([$this->texto('hola')]);
+        $this->webhook([$this->texto('hola otra vez', 'wamid.2')]);
+
+        $this->assertCount(1, $this->claude->llamadas);
+        $contacto = WhatsappContacto::firstWhere('wa_id', '59170000001');
+        $this->assertSame('humano', $contacto->modo);
+        $this->assertStringContainsString('límite', $contacto->motivo_humano);
+    }
+
+    public function test_token_usage_is_added_up_per_day_and_long_messages_are_cut(): void
+    {
+        config(['chatbot.claude.max_caracteres_mensaje' => 50]);
+        $this->claude->respuestas = [FakeClaude::texto('Hola') + ['uso' => ['entrada' => 1200, 'salida' => 80, 'cache_lectura' => 900, 'cache_escritura' => 0]]];
+
+        $this->webhook([$this->texto(str_repeat('spam ', 100))]);
+
+        $this->assertDatabaseHas('chatbot_uso_diario', ['respuestas' => 1, 'llamadas' => 1, 'tokens_entrada' => 1200, 'tokens_salida' => 80, 'tokens_cache_lectura' => 900]);
+        $enviado = $this->claude->llamadas[0]['mensajes'][0]['content'];
+        $this->assertLessThan(80, mb_strlen($enviado));
+        $this->assertStringContainsString('recortado', $enviado);
     }
 }
 

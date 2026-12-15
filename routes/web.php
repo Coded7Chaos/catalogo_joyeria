@@ -99,6 +99,9 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::get('/chats/{id}/mensajes', 'mensajes')->name('mensajes');
         Route::post('/chats/{id}/mensajes', 'enviar')->name('enviar');
         Route::post('/chats/{id}/modo', 'modo')->name('modo');
+        Route::post('/chats/{id}/aprobacion', 'aprobacion')->name('aprobacion');
+        Route::post('/chats/{id}/responder', 'responder')->name('responder');
+        Route::post('/encendido', 'encendido')->name('encendido');
         Route::get('/estado', 'estado')->name('estado');
 
         Route::get('/contactos', 'contactos')->name('contactos');

@@ -14,7 +14,8 @@ class ResponderWhatsapp
 {
     use Dispatchable;
 
-    public function __construct(public int $idContacto)
+    /** $manual: a person pressed "Responder con el bot" in the panel. */
+    public function __construct(public int $idContacto, public bool $manual = false)
     {
     }
 
@@ -35,7 +36,7 @@ class ResponderWhatsapp
                 }
 
                 $ultimo = $contacto->mensajes()->latest('id')->value('id');
-                $asistente->responder($contacto);
+                $asistente->responder($contacto, $this->manual);
 
                 // If the customer wrote again while we were answering, answer that too.
                 $ultimoEntrante = $contacto->mensajes()->where('direccion', 'entrante')->latest('id')->value('id');

@@ -24,6 +24,8 @@ class ClaudeSdk implements ClienteClaude
             ),
             messages: $mensajes,
             tools: $herramientas,
+            // Also caches the chat history, so the extra requests of a reply (after a product search) read it at a tenth of the price.
+            cacheControl: ['type' => 'ephemeral'],
             outputConfig: ['effort' => config('chatbot.claude.esfuerzo')],
             // If the model declines a message for policy reasons, Anthropic retries it on a substitute model.
             fallbacks: 'default',
@@ -39,10 +41,18 @@ class ClaudeSdk implements ClienteClaude
             }
         }
 
+        $uso = $respuesta->usage;
+
         return [
             'stop_reason' => $respuesta->stopReason,
             'bloques' => $bloques,
             'contenido' => $respuesta->content,
+            'uso' => [
+                'entrada' => $uso->inputTokens,
+                'salida' => $uso->outputTokens,
+                'cache_lectura' => $uso->cacheReadInputTokens ?? 0,
+                'cache_escritura' => $uso->cacheCreationInputTokens ?? 0,
+            ],
         ];
     }
 
