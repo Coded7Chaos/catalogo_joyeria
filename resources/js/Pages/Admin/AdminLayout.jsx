@@ -12,6 +12,7 @@ const navItems = [
     { key: 'usuarios', label: 'Usuarios', href: '/admin/usuarios' },
     { key: 'seo', label: 'SEO', href: '/admin/seo' },
     { key: 'whatsapp', label: 'WhatsApp', href: '/admin/whatsapp' },
+    { key: 'mcp', label: 'MCP', href: '/admin/mcp' },
 ];
 
 export default function AdminLayout({ children, title = 'Admin', active = '' }) {
@@ -33,7 +34,7 @@ export default function AdminLayout({ children, title = 'Admin', active = '' }) 
                             <span className="rounded-full border border-champan/40 px-2.5 py-0.5 text-[11px] uppercase tracking-[0.2em] text-champan">Admin</span>
                         </div>
 
-                        <nav className="hidden lg:flex items-center gap-1">
+                        <nav className="hidden xl:flex items-center gap-1">
                             {navItems.map((item) => (
                                 <Link
                                     key={item.key}
@@ -52,7 +53,7 @@ export default function AdminLayout({ children, title = 'Admin', active = '' }) 
                             <div className="grid h-9 w-9 place-items-center rounded-full bg-rosa">
                                 <span className="text-sm font-medium text-vino">{auth.user?.nombre?.charAt(0)?.toUpperCase()}</span>
                             </div>
-                            <button onClick={() => setMobileOpen(!mobileOpen)} className="lg:hidden text-white/70 hover:text-white">
+                            <button onClick={() => setMobileOpen(!mobileOpen)} className="xl:hidden text-white/70 hover:text-white">
                                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" /></svg>
                             </button>
                         </div>
@@ -60,7 +61,7 @@ export default function AdminLayout({ children, title = 'Admin', active = '' }) 
                 </div>
 
                 {mobileOpen && (
-                    <div className="lg:hidden border-t border-white/10 px-4 pb-3 pt-2 space-y-1">
+                    <div className="xl:hidden border-t border-white/10 px-4 pb-3 pt-2 space-y-1">
                         {navItems.map((item) => (
                             <Link
                                 key={item.key}

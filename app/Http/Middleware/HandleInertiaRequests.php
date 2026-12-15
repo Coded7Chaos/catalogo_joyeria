@@ -29,6 +29,8 @@ class HandleInertiaRequests extends Middleware
             ],
             'flash' => [
                 'status' => fn () => $request->session()->get('status'),
+                // A new MCP credential, shown once right after creating it.
+                'mcpNueva' => fn () => $request->session()->get('mcp_nueva'),
             ],
             // Category tree for the store menus and filter tabs (cached, rebuilt when categories change).
             // Nombre de la tienda (Admin → SEO o config/seo.php), usado en el logo y textos.

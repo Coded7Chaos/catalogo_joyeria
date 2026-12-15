@@ -9,6 +9,7 @@ use App\Models\Categoria;
 use App\Models\Cliente;
 use App\Models\Producto;
 use App\Models\Variante;
+use App\Support\ImagenOptimizada;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -237,11 +238,13 @@ class CatalogoManager
             throw ValidationException::withMessages(['base64' => 'Imagen inválida: JPG, PNG, GIF o WebP, hasta 10 MiB y 40 megapíxeles.']);
         }
         // No se aceptan rutas locales ni URLs a descargar desde el servidor.
-        $path = 'catalogo/'.Str::random(40).'.'.$extensions[$info['mime']];
-        if (! Storage::disk('public')->put($path, $bytes)) {
-            throw new \RuntimeException('No se pudo guardar la imagen.');
-        }
+        $temporal = tempnam(sys_get_temp_dir(), 'mcp');
+        try {
+            file_put_contents($temporal, $bytes);
 
-        return ['url' => '/storage/'.$path];
+            return ['url' => ImagenOptimizada::guardar($temporal, $extensions[$info['mime']])];
+        } finally {
+            @unlink($temporal);
+        }
     }
 }

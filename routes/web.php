@@ -4,6 +4,7 @@ use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\CatalogoController;
 use App\Http\Controllers\AdminController;
 use App\Http\Controllers\Admin\WhatsappAdminController;
+use App\Http\Controllers\McpCredencialesController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Middleware\IsAdmin;
 
@@ -72,6 +73,13 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
     // SEO
     Route::get('/seo', [AdminController::class, 'seo'])->name('admin.seo');
     Route::put('/seo', [AdminController::class, 'seoUpdate'])->name('admin.seo.update');
+
+    // Conexión MCP (credenciales para asistentes). Pide la contraseña otra vez.
+    Route::middleware('password.confirm')->group(function () {
+        Route::get('/mcp', [McpCredencialesController::class, 'index'])->name('admin.mcp');
+        Route::post('/mcp', [McpCredencialesController::class, 'store'])->name('admin.mcp.store');
+        Route::delete('/mcp/{id}', [McpCredencialesController::class, 'destroy'])->name('admin.mcp.destroy');
+    });
 
     // Tags
     Route::get('/tags', [AdminController::class, 'tags'])->name('admin.tags');

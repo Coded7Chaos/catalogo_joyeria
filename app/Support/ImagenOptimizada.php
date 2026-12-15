@@ -2,6 +2,9 @@
 
 namespace App\Support;
 
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+
 /**
  * Turns an uploaded photo into a light WebP for the web: straightens phone photos
  * (EXIF orientation), fits it in $max px and compresses it. A 4 MB phone picture
@@ -9,6 +12,26 @@ namespace App\Support;
  */
 class ImagenOptimizada
 {
+    /**
+     * Saves a photo in the catalogue folder of the public disk and returns its /storage/ URL.
+     * Converted to WebP when possible; otherwise (GIF, no GD) kept as it came.
+     */
+    public static function guardar(string $ruta, string $extension): string
+    {
+        if ($webp = self::webp($ruta)) {
+            $path = 'catalogo/'.Str::random(40).'.webp';
+            $ok = Storage::disk('public')->put($path, $webp);
+        } else {
+            $path = 'catalogo/'.Str::random(40).'.'.$extension;
+            $ok = Storage::disk('public')->put($path, file_get_contents($ruta));
+        }
+        if (! $ok) {
+            throw new \RuntimeException('No se pudo guardar la imagen.');
+        }
+
+        return '/storage/'.$path;
+    }
+
     /** WebP bytes, or null when it can't be converted (no GD, GIF, unreadable file). */
     public static function webp(string $ruta, int $max = 1600, int $calidad = 80): ?string
     {

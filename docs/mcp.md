@@ -25,6 +25,10 @@ Las migraciones agregan las credenciales y la auditoría MCP; no reinician la ba
 
 ## Credenciales
 
+La forma más simple es el panel: **Admin → MCP** (pide la contraseña otra vez). Ahí se
+crean credenciales con nombre, vigencia y permisos, se copia la configuración lista para
+Antigravity y se revocan. Cada credencial se muestra una sola vez. Desde la consola:
+
 Usa el correo de una cuenta administrativa existente:
 
 ```powershell
@@ -78,6 +82,55 @@ Recarga la conexión o reinicia el cliente después de añadirla. Registrar el s
 en el cliente es un paso separado de instalar este código; este repositorio no
 modifica la configuración personal de Codex.
 
+## Conectar Antigravity a la tienda publicada
+
+1. En la tienda publicada, **Admin → MCP → Crear credencial** y copia la configuración.
+2. En Antigravity: panel del agente → menú `…` → **MCP Servers** → **Manage MCP Servers**
+   → **View raw config**. Agrega el bloque dentro de `mcpServers` y guarda:
+
+```json
+{
+  "mcpServers": {
+    "catalogo_joyeria": {
+      "serverUrl": "https://TU-DOMINIO/mcp/catalogo",
+      "headers": { "Authorization": "Bearer ID|CREDENCIAL" }
+    }
+  }
+}
+```
+
+3. Pulsa Refresh en la lista de servidores MCP: deben aparecer las herramientas.
+
+`mcp_config.json` guarda la credencial en tu PC: no lo subas a Git ni lo compartas.
+
+## Subir fotos desde archivos del equipo
+
+Para fotos reales (por ejemplo, las que generas y descargas de Gemini) no uses base64:
+una foto de 2 MB serían ~2,7 millones de caracteres en la conversación.
+
+1. El agente llama a `imagenes_preparar_subida` (sin argumentos). Devuelve `url_subida`,
+   un enlace firmado que vale 30 minutos y queda ligado a la credencial.
+2. Ejecuta el comando que la herramienta sugiere, con las rutas reales. En Windows/PowerShell
+   usa `curl.exe` (no `curl`):
+
+```powershell
+curl.exe -sS -F "imagenes[]=@C:\Users\yo\Downloads\anillo-1.png" -F "imagenes[]=@C:\Users\yo\Downloads\anillo-2.png" "URL_SUBIDA"
+```
+
+3. La respuesta trae `imagenes[].url` (`/storage/catalogo/....webp`), que se usan en
+   `imagenes` de la variante (`productos_crear`, `productos_actualizar`, `variantes_actualizar`).
+   Enviar `imagenes` reemplaza la galería: incluye las URL anteriores para conservarlas.
+
+Hasta 10 fotos por envío, JPG/PNG/WebP/GIF de hasta 10 MiB cada una. Se guardan como
+WebP de máximo 1600 px, igual que las subidas desde el panel. El enlace se rechaza si
+se altera, si expiró o si la credencial fue revocada, venció o no permite escribir.
+Cada foto queda en `mcp_audit_logs` como `imagenes_subir`. Ejemplo de pedido al agente:
+"Sube las fotos de `C:\Users\yo\Downloads\anillo-luna` al producto Anillo Luna, variante
+dorada, con texto alternativo".
+
+En Hostinger, `upload_max_filesize` y `post_max_size` deben cubrir el envío (por
+ejemplo 10M y 64M); si no, envía menos fotos por vez.
+
 ## Conectar por HTTP
 
 URL local: `http://127.0.0.1:8000/mcp/catalogo`.
@@ -106,8 +159,8 @@ a `127.0.0.1` de tu máquina.
 Para `productos`, `variantes`, `categorias`, `atributos`, `valores`, `tags`,
 `proveedores` y `usuarios`: herramientas `RECURSO_listar`, `RECURSO_obtener`,
 `RECURSO_crear`, `RECURSO_actualizar`, `RECURSO_eliminar`.
-Además: `seo_obtener`, `seo_actualizar`, `imagenes_crear`.
-Son 43 herramientas con permisos completos; se ocultan las no autorizadas.
+Además: `seo_obtener`, `seo_actualizar`, `imagenes_crear`, `imagenes_preparar_subida`.
+Son 44 herramientas con permisos completos; se ocultan las no autorizadas.
 Cada una anuncia sus campos y tipos en `tools/list`.
 
 - `listar`: `search`, `page`, `per_page` (1–100) y filtro opcional según recurso:
@@ -149,8 +202,8 @@ aceptan IDs de variantes de otro producto ni IDs repetidos entre operaciones.
 Enviar `tags: []`, `valores: []` o `imagenes: []` vacía esa relación.
 Una operación de producto es atómica: si una variante falla, se revierte todo.
 
-`imagenes_crear` recibe `datos.base64` (sin prefijo `data:`), acepta JPG/PNG/GIF/WebP
-hasta 10 MiB y 40 megapíxeles y devuelve una URL `/storage/...`. No lee rutas del
+`imagenes_crear` (solo para imágenes pequeñas) recibe `datos.base64` (sin prefijo `data:`), acepta JPG/PNG/GIF/WebP
+hasta 10 MiB y 40 megapíxeles, la guarda como WebP y devuelve una URL `/storage/...`. No lee rutas del
 equipo ni descarga URLs. Las galerías permiten 12 imágenes por variante.
 Para admitir fotos de 10 MiB por HTTP, configura PHP y tu servidor web con un límite
 de cuerpo de al menos 20 MiB (PHP: `post_max_size=20M`); base64 aumenta el tamaño.

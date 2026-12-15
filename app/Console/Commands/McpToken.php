@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Mcp\McpAccess;
 use App\Models\Cliente;
 use Illuminate\Console\Command;
 
@@ -35,17 +36,8 @@ class McpToken extends Command
 
             return self::FAILURE;
         }
-        $abilities = ['mcp:read'];
-        if (! $this->option('read-only')) {
-            $abilities[] = 'mcp:write';
-        }
-        if ($this->option('allow-delete')) {
-            $abilities[] = 'mcp:delete';
-        }
-        if ($this->option('users')) {
-            $abilities[] = 'mcp:users';
-        }
-        $token = $admin->createToken($this->option('name'), $abilities, now()->addDays($days));
+        $abilities = McpAccess::abilities($this->option('read-only'), $this->option('allow-delete'), $this->option('users'));
+        $token = McpAccess::createToken($admin, $this->option('name'), $days, $abilities);
         if ($this->option('save-local')) {
             $content = file_get_contents($envPath);
             $line = 'CATALOGO_MCP_TOKEN="'.$token->plainTextToken.'"';
