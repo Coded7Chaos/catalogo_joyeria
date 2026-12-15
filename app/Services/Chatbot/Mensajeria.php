@@ -30,6 +30,9 @@ class Mensajeria
         foreach ($payload['entry'] ?? [] as $entrada) {
             foreach ($entrada['changes'] ?? [] as $cambio) {
                 $valor = $cambio['value'] ?? [];
+                if (! $this->esDeNuestroNumero($valor)) {
+                    continue;
+                }
                 $perfiles = collect($valor['contacts'] ?? [])->keyBy('wa_id');
 
                 foreach ($valor['messages'] ?? [] as $mensaje) {
@@ -46,6 +49,24 @@ class Mensajeria
         }
 
         return array_values($contactos);
+    }
+
+    /**
+     * The Meta app can have other phone numbers (another business) sending to the same webhook.
+     * Only messages and statuses for WHATSAPP_PHONE_NUMBER_ID belong to this store.
+     */
+    private function esDeNuestroNumero(array $valor): bool
+    {
+        $nuestro = (string) config('chatbot.whatsapp.phone_number_id');
+        $destino = (string) ($valor['metadata']['phone_number_id'] ?? '');
+
+        if ($nuestro !== '' && $destino !== '' && $destino !== $nuestro) {
+            Log::info('WhatsApp webhook de otro número ignorado', ['phone_number_id' => $destino]);
+
+            return false;
+        }
+
+        return true;
     }
 
     /** Sends a text to the contact, stores it and returns the stored message (failed sends are stored too). */

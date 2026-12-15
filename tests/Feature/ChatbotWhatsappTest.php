@@ -56,10 +56,11 @@ class ChatbotWhatsappTest extends TestCase
         $this->anillo = Variante::create(['sku' => 'AN-01', 'id_producto' => $producto->id, 'precio' => 150, 'stock' => 5]);
     }
 
-    private function webhook(array $mensajes, ?string $firma = null)
+    private function webhook(array $mensajes, ?string $firma = null, ?string $numero = null)
     {
         $cuerpo = json_encode(['object' => 'whatsapp_business_account', 'entry' => [['id' => '1', 'changes' => [['field' => 'messages', 'value' => [
             'messaging_product' => 'whatsapp',
+            ...($numero ? ['metadata' => ['display_phone_number' => '59170000000', 'phone_number_id' => $numero]] : []),
             'contacts' => [['wa_id' => '59170000001', 'profile' => ['name' => 'Ana']]],
             'messages' => $mensajes,
         ]]]]]]);
@@ -122,6 +123,18 @@ class ChatbotWhatsappTest extends TestCase
 
         // The system prompt tells it not to deny being automated when asked sincerely.
         $this->assertStringContainsString('no lo niegues', $this->claude->llamadas[0]['sistema'][0]);
+    }
+
+    public function test_messages_for_another_number_of_the_same_meta_app_are_ignored(): void
+    {
+        $this->claude->respuestas = [FakeClaude::texto('Hola, ¿en qué te ayudo?')];
+
+        $this->webhook([$this->texto('Hola, arreglan computadoras?')], null, '999999')->assertOk();
+        $this->assertDatabaseCount('whatsapp_mensajes', 0);
+        $this->assertSame([], $this->enviosWhatsapp());
+
+        $this->webhook([$this->texto('Hola, tienen anillos?', 'wamid.2')], null, '123456')->assertOk();
+        $this->assertDatabaseHas('whatsapp_mensajes', ['wa_message_id' => 'wamid.2']);
     }
 
     public function test_the_same_webhook_twice_is_stored_and_answered_once(): void
