@@ -20,6 +20,38 @@ El catálogo de joyería atiende el WhatsApp de la tienda con Claude. Todo vive 
 
 Un QR "para un solo pedido" queda asignado al pedido y pasa a usado al verificar el pago; si el pedido se cancela, vuelve a quedar disponible. Un QR "para varios pedidos" nunca se bloquea.
 
+## Cobro automático con QR de BNB
+
+Si el `.env` tiene las credenciales de BNB (Open Banking, API "QR Simple"), el cobro cambia así:
+
+1. Al crear el pedido, el sitio le pide a BNB un QR **de un solo uso** con el total exacto. Vale `BNB_DIAS_VIGENCIA` días (1 por defecto). No hace falta subir QR por monto.
+2. El cliente paga desde la app de cualquier banco. BNB llama a la URL de aviso de pago del sitio.
+3. El aviso de BNB no viene firmado, así que el sitio **no confía en lo que dice**: vuelve a preguntar a BNB el estado del QR y solo si BNB responde "usado" marca el pedido como pagado, baja el stock y avisa al cliente. El panel muestra "Confirmado por BNB" con el código del comprobante.
+4. Cada 5 minutos el sitio revisa en BNB los pedidos pendientes con QR de BNB, por si algún aviso se perdió (`php artisan bnb:revisar-pagos`). En **Pedidos** también está el botón **Revisar en BNB**.
+5. Si se cancela el pedido, el QR se anula en BNB. Si BNB no responde al crear el QR, se usa un QR subido a mano del mismo monto, como antes.
+
+El botón **Pago verificado** sigue funcionando como respaldo.
+
+### Pasos para activarlo
+
+1. BNB te da un `accountId` y un `authorizationId`. Ponlos en `BNB_ACCOUNT_ID` y `BNB_AUTHORIZATION_ID`.
+2. BNB pide cambiar el `authorizationId` antes del primer uso. En el servidor corre `php artisan bnb:cambiar-clave`; pide la clave nueva sin mostrarla (15 caracteres o más, con letra, número y símbolo). Luego pon la clave nueva en `BNB_AUTHORIZATION_ID` y corre `php artisan config:cache`.
+3. Inventa una frase larga y difícil de adivinar para `BNB_CLAVE_NOTIFICACION`. La URL de aviso queda así y también aparece en **Información del bot**: `https://<tu-dominio>/webhooks/bnb/<BNB_CLAVE_NOTIFICACION>/ReceiveNotification`. Dásela a BNB y a nadie más.
+4. En Hostinger, agrega un cron que corra cada minuto `php artisan schedule:run` (para la revisión cada 5 minutos).
+5. Las direcciones por defecto son las del **ambiente de pruebas** de BNB. Para producción, BNB te dará las suyas: ponlas en `BNB_AUTH_URL` y `BNB_QR_URL`.
+
+| Variable | De dónde sale |
+|---|---|
+| `BNB_ACCOUNT_ID` | Lo da BNB. |
+| `BNB_AUTHORIZATION_ID` | Lo da BNB; luego la clave nueva de `bnb:cambiar-clave`. |
+| `BNB_CLAVE_NOTIFICACION` | Una frase que inventas tú; va dentro de la URL de aviso. |
+| `BNB_AUTH_URL`, `BNB_QR_URL` | Ambiente de pruebas por defecto; BNB da las de producción. |
+| `BNB_CUENTA_DESTINO` | `1` = cuenta en bolivianos (por defecto), `2` = cuenta en moneda extranjera. |
+| `BNB_MONEDA` | `BOB` por defecto. |
+| `BNB_DIAS_VIGENCIA` | Días que vale cada QR, `1` por defecto. |
+
+Hay dos cosas que el documento de BNB no deja claras y conviene confirmar con ellos al recibir las credenciales: si el token se pide con `accountId`/`authorizationId` (la tabla) o con `username`/`password` (el ejemplo curl), y cuánto dura el token. El sitio usa la tabla y renueva el token cada 20 minutos o cuando BNB lo rechaza.
+
 ## Cuándo responde una persona
 
 El chat pasa a modo **Persona** (y el bot deja de responder) cuando:
@@ -67,4 +99,4 @@ Las llamadas a Claude usan el respaldo del lado del servidor de Anthropic (`fall
 
 - El bot responde después de contestar 200 a Meta (`dispatch()->afterResponse()`), así que no necesita un worker de colas en Hostinger.
 - Las imágenes de los QR se guardan en PNG/JPG en `storage/app/public/qr` con nombres aleatorios, porque WhatsApp no envía WebP y necesita una URL pública para descargarlas. Requiere `php artisan storage:link` (ya está en el deploy).
-- El código está en `app/Services/Chatbot`, `app/Http/Controllers/WhatsappWebhookController.php`, `app/Http/Controllers/Admin/WhatsappAdminController.php` y `resources/js/Pages/Admin/Whatsapp`. Las pruebas en `tests/Feature/ChatbotWhatsappTest.php` no llaman a Meta ni a Claude.
+- El código está en `app/Services/Chatbot` (BNB en `BnbCliente.php` y `Pedidos.php`), `app/Http/Controllers/WhatsappWebhookController.php`, `app/Http/Controllers/BnbWebhookController.php`, `app/Http/Controllers/Admin/WhatsappAdminController.php` y `resources/js/Pages/Admin/Whatsapp`. Las pruebas en `tests/Feature/ChatbotWhatsappTest.php` y `tests/Feature/CobroBnbTest.php` no llaman a Meta, a Claude ni a BNB.

@@ -26,7 +26,7 @@ function Estado({ ok, nombre }) {
     );
 }
 
-export default function Ajustes({ ajustes, webhook, configuracion, moneda }) {
+export default function Ajustes({ ajustes, webhook, webhook_bnb, configuracion, moneda }) {
     const form = useForm(ajustes);
     const [copiado, setCopiado] = useState(false);
 
@@ -93,6 +93,27 @@ export default function Ajustes({ ajustes, webhook, configuracion, moneda }) {
                         <p className="mt-3 text-xs text-joya-gray">
                             Modelo: <code>{configuracion.modelo}</code>. Asistente {configuracion.activo ? 'encendido' : 'apagado'} (CHATBOT_ACTIVO).
                         </p>
+                    </div>
+
+                    <div className={`${tarjeta} p-6`}>
+                        <h2 className="text-lg font-medium text-tinta">Cobro con QR de BNB</h2>
+                        <p className="mt-1 text-xs text-joya-gray">
+                            Con estos datos, cada pedido recibe su propio QR de BNB y el pago se confirma solo. Sin ellos, se usan los QR que subes a mano.
+                        </p>
+                        <ul className="mt-3 divide-y divide-joya-border">
+                            <Estado nombre="BNB_ACCOUNT_ID" ok={configuracion.bnb_account_id} />
+                            <Estado nombre="BNB_AUTHORIZATION_ID" ok={configuracion.bnb_authorization_id} />
+                            <Estado nombre="BNB_CLAVE_NOTIFICACION" ok={configuracion.bnb_clave_notificacion} />
+                        </ul>
+                        {configuracion.bnb_account_id && configuracion.bnb_prueba && (
+                            <p className="mt-3 text-xs text-joya-gray">Conectado al ambiente de pruebas de BNB.</p>
+                        )}
+                        {webhook_bnb && (
+                            <>
+                                <p className="mt-3 text-xs text-joya-gray">URL para el aviso de pago. Dásela a BNB; no la compartas con nadie más.</p>
+                                <input readOnly value={webhook_bnb} className={`${input} mt-2 text-xs`} onFocus={(e) => e.target.select()} />
+                            </>
+                        )}
                     </div>
                 </aside>
             </div>

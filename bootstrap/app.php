@@ -16,8 +16,8 @@ return Application::configure(basePath: dirname(__DIR__))
             \Illuminate\Http\Middleware\AddLinkHeadersForPreloadedAssets::class,
         ]);
 
-        // Meta signs WhatsApp webhooks with the app secret instead of a CSRF token.
-        $middleware->validateCsrfTokens(except: ['webhooks/whatsapp']);
+        // Meta signs WhatsApp webhooks with the app secret; BNB's notice URL carries a secret. Neither sends a CSRF token.
+        $middleware->validateCsrfTokens(except: ['webhooks/whatsapp', 'webhooks/bnb/*']);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //

@@ -68,10 +68,17 @@ function Pedido({ p }) {
                 </div>
                 <div className="text-right">
                     <div className="text-2xl font-medium text-tinta">{dinero(p.total)}</div>
-                    {p.verificado_por && (
+                    {p.verificado_via === 'banco' ? (
                         <div className="text-xs text-joya-gray">
-                            Verificado por {p.verificado_por} · {fecha(p.verificado_at)}
+                            Confirmado por BNB · {fecha(p.verificado_at)}
+                            {p.qr?.voucher ? ` · comprobante ${p.qr.voucher}` : ''}
                         </div>
+                    ) : (
+                        p.verificado_por && (
+                            <div className="text-xs text-joya-gray">
+                                Verificado por {p.verificado_por} · {fecha(p.verificado_at)}
+                            </div>
+                        )
                     )}
                 </div>
             </div>
@@ -96,7 +103,10 @@ function Pedido({ p }) {
                     {p.qr && (
                         <a href={p.qr.url} target="_blank" rel="noreferrer" className="text-center text-[11px] text-joya-gray">
                             <img src={p.qr.url} alt="QR enviado" className="h-28 w-28 rounded-lg border border-joya-border object-contain" />
-                            QR enviado
+                            {p.qr.bnb ? 'QR de BNB' : 'QR enviado'}
+                            {p.qr.bnb && p.qr.vence && p.estado === 'pendiente' && (
+                                <span className="block">vence {fecha(p.qr.vence)}</span>
+                            )}
                         </a>
                     )}
                     {p.comprobante && (
@@ -110,6 +120,14 @@ function Pedido({ p }) {
 
             {p.estado === 'pendiente' && (
                 <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-joya-border pt-4">
+                    {p.qr?.bnb && !confirmar && (
+                        <>
+                            <span className="w-full text-xs text-joya-gray">BNB confirma este pago solo. Si el cliente dice que pagó y no se confirma, revísalo aquí.</span>
+                            <button onClick={() => router.post(`/admin/whatsapp/pedidos/${p.id}/revisar-bnb`, {}, { preserveScroll: true })} className={boton}>
+                                Revisar en BNB
+                            </button>
+                        </>
+                    )}
                     {confirmar ? (
                         <>
                             <span className="text-sm text-tinta">¿Confirmas que {dinero(p.total)} ya llegó a la cuenta del banco?</span>
@@ -122,7 +140,7 @@ function Pedido({ p }) {
                         </>
                     ) : (
                         <>
-                            <button onClick={() => setConfirmar(true)} className={boton}>
+                            <button onClick={() => setConfirmar(true)} className={p.qr?.bnb ? botonSuave : boton}>
                                 Pago verificado
                             </button>
                             <button

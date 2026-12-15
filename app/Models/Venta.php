@@ -18,6 +18,7 @@ class Venta extends Model
         'id_qr',
         'verificado_por',
         'verificado_at',
+        'verificado_via',
     ];
 
     protected $casts = [

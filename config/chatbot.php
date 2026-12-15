@@ -26,4 +26,25 @@ return [
     ],
 
     'moneda' => env('CHATBOT_MONEDA', 'Bs'),
+
+    /*
+     * Dynamic payment QR from Banco Nacional de Bolivia (Open Banking, "QR Simple" API).
+     * Without BNB_ACCOUNT_ID and BNB_AUTHORIZATION_ID the store keeps using the QR images uploaded by hand.
+     * The default URLs are BNB's test environment, as given in its documentation; BNB gives the production ones.
+     */
+    'bnb' => [
+        'account_id' => env('BNB_ACCOUNT_ID'),
+        'authorization_id' => env('BNB_AUTHORIZATION_ID'),
+        'url_autenticacion' => env('BNB_AUTH_URL', 'http://test.bnb.com.bo/ClientAuthentication.API/api/v1/auth'),
+        'url_qr' => env('BNB_QR_URL', 'http://test.bnb.com.bo/QRSimple.API/api/v1/main'),
+        // 1 = the account in bolivianos, 2 = the account in foreign currency (as BNB numbers them).
+        'cuenta_destino' => env('BNB_CUENTA_DESTINO', '1'),
+        'moneda' => env('BNB_MONEDA', 'BOB'),
+        // Days a QR stays valid; an unpaid order's QR expires after this.
+        'dias_vigencia' => (int) env('BNB_DIAS_VIGENCIA', 1),
+        // Secret part of the payment notification URL given to BNB. BNB does not sign its notifications,
+        // so the URL is kept secret and every notification is checked again against BNB before trusting it.
+        'clave_notificacion' => env('BNB_CLAVE_NOTIFICACION'),
+        'timeout' => (int) env('BNB_TIMEOUT', 20),
+    ],
 ];

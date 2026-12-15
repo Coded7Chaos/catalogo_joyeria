@@ -137,9 +137,11 @@ class AsistenteVentas
             'moneda' => config('chatbot.moneda'),
         ];
 
-        $qr = $this->pedidos->buscarQr($venta);
+        $qr = $this->pedidos->qrParaPedido($venta);
         if ($qr && $this->pedidos->enviarQr($venta, $qr)) {
-            $resultado['qr'] = 'Ya se envió al cliente la imagen del QR de pago con el monto exacto. Pídele que envíe la captura del comprobante por este chat cuando pague.';
+            $resultado['qr'] = $qr->esDeBnb()
+                ? 'Ya se envió al cliente la imagen del QR de pago con el monto exacto. El pago se confirma solo y el sistema le avisa por este chat; no le pidas comprobante.'
+                : 'Ya se envió al cliente la imagen del QR de pago con el monto exacto. Pídele que envíe la captura del comprobante por este chat cuando pague.';
         } else {
             $resultado['qr'] = 'Todavía no hay un QR listo para este monto. Dile al cliente que en un momento le enviamos el QR para pagar. El equipo ya ve el pedido en el panel.';
         }

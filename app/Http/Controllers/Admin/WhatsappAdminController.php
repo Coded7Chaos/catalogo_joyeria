@@ -188,6 +188,28 @@ class WhatsappAdminController extends Controller
         return back()->with('status', "Pedido #{$id} cancelado.");
     }
 
+    /** Asks BNB right now whether the order's QR was paid, for when its notice has not arrived. */
+    public function pedidoRevisarBnb(int $id)
+    {
+        $venta = Venta::with('qr')->findOrFail($id);
+        if (! $venta->qr?->esDeBnb()) {
+            return back()->withErrors(['pedido' => 'Este pedido no tiene un QR de BNB.']);
+        }
+
+        try {
+            $resultado = $this->pedidos->confirmarPagoBnb($venta->qr->bnb_qr_id);
+        } catch (\Throwable $e) {
+            return back()->withErrors(['pedido' => 'No se pudo consultar a BNB: '.$e->getMessage()]);
+        }
+
+        return match ($resultado) {
+            'pagado' => back()->with('status', "BNB confirma el pago del pedido #{$id}. Se descontó el stock y se avisó al cliente."),
+            'ya_pagado' => back()->with('status', "El pedido #{$id} ya estaba pagado."),
+            'vencido' => back()->withErrors(['pedido' => "El QR del pedido #{$id} venció sin pago. Puedes cancelar el pedido."]),
+            default => back()->with('status', "BNB todavía no registra el pago del pedido #{$id}."),
+        };
+    }
+
     /** Sends a QR for this order: an existing one, or a new image uploaded for its exact total. */
     public function pedidoQr(Request $request, int $id)
     {
@@ -226,7 +248,7 @@ class WhatsappAdminController extends Controller
     public function qrs()
     {
         return Inertia::render('Admin/Whatsapp/Qr', [
-            'qrs' => QrCobro::with('venta:id,estado')->orderByRaw("CASE estado WHEN 'disponible' THEN 0 WHEN 'asignado' THEN 1 ELSE 2 END")
+            'qrs' => QrCobro::with('venta:id,estado')->where('origen', 'manual')->orderByRaw("CASE estado WHEN 'disponible' THEN 0 WHEN 'asignado' THEN 1 ELSE 2 END")
                 ->orderBy('monto')->get(),
             'moneda' => config('chatbot.moneda'),
         ]);
@@ -272,6 +294,9 @@ class WhatsappAdminController extends Controller
         return Inertia::render('Admin/Whatsapp/Ajustes', [
             'ajustes' => Ajustes::todos(),
             'webhook' => route('webhooks.whatsapp'),
+            'webhook_bnb' => filled(config('chatbot.bnb.clave_notificacion'))
+                ? route('webhooks.bnb', ['clave' => config('chatbot.bnb.clave_notificacion')])
+                : null,
             'configuracion' => $this->estadoConfiguracion(),
             'moneda' => config('chatbot.moneda'),
         ]);
@@ -357,10 +382,19 @@ class WhatsappAdminController extends Controller
                 'nombre' => $v->contactoWhatsapp->nombre_visible,
                 'wa_id' => $v->contactoWhatsapp->wa_id,
             ] : null,
-            'qr' => $v->qr ? ['id' => $v->qr->id, 'url' => $v->qr->url_publica, 'monto' => (float) $v->qr->monto] : null,
-            'qrs_disponibles' => QrCobro::where('estado', 'disponible')->where('monto', $v->monto_total)->get(['id', 'descripcion', 'reutilizable']),
+            'qr' => $v->qr ? [
+                'id' => $v->qr->id,
+                'url' => $v->qr->url_publica,
+                'monto' => (float) $v->qr->monto,
+                'bnb' => $v->qr->esDeBnb(),
+                'estado' => $v->qr->estado,
+                'vence' => $v->qr->vence_at?->toIso8601String(),
+                'voucher' => $v->qr->bnb_voucher,
+            ] : null,
+            'qrs_disponibles' => QrCobro::where('origen', 'manual')->where('estado', 'disponible')->where('monto', $v->monto_total)->get(['id', 'descripcion', 'reutilizable']),
             'verificado_por' => $v->verificador?->nombre,
             'verificado_at' => $v->verificado_at?->toIso8601String(),
+            'verificado_via' => $v->verificado_via,
             'productos' => $v->detallesVentas->map(fn ($d) => [
                 'nombre' => $d->variante?->producto?->nombre ?? 'Variante '.$d->id_variante,
                 'sku' => $d->variante?->sku,
@@ -395,6 +429,10 @@ class WhatsappAdminController extends Controller
             'anthropic_api_key' => filled(config('chatbot.claude.api_key')),
             'activo' => (bool) config('chatbot.activo'),
             'modelo' => config('chatbot.claude.modelo'),
+            'bnb_account_id' => filled(config('chatbot.bnb.account_id')),
+            'bnb_authorization_id' => filled(config('chatbot.bnb.authorization_id')),
+            'bnb_clave_notificacion' => filled(config('chatbot.bnb.clave_notificacion')),
+            'bnb_prueba' => str_contains((string) config('chatbot.bnb.url_qr'), 'test.bnb.com.bo'),
         ];
     }
 }

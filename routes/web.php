@@ -19,6 +19,10 @@ Route::get('/catalogo/{id}', [CatalogoController::class, 'showPorId'])->whereNum
 Route::get('/webhooks/whatsapp', [\App\Http\Controllers\WhatsappWebhookController::class, 'verificar'])->name('webhooks.whatsapp.verificar');
 Route::post('/webhooks/whatsapp', [\App\Http\Controllers\WhatsappWebhookController::class, 'recibir'])->name('webhooks.whatsapp');
 
+// BNB payment notice for its QR Simple API. BNB does not sign it: the URL carries a secret and every notice is checked again with BNB.
+Route::post('/webhooks/bnb/{clave}/ReceiveNotification', [\App\Http\Controllers\BnbWebhookController::class, 'recibir'])
+    ->middleware('throttle:60,1')->name('webhooks.bnb');
+
 // SEO
 Route::get('/sitemap.xml', [CatalogoController::class, 'sitemap'])->name('sitemap');
 Route::get('/robots.txt', [CatalogoController::class, 'robots'])->name('robots');
@@ -102,6 +106,7 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::post('/pedidos/{id}/verificar', 'pedidoVerificar')->name('pedidos.verificar');
         Route::post('/pedidos/{id}/cancelar', 'pedidoCancelar')->name('pedidos.cancelar');
         Route::post('/pedidos/{id}/qr', 'pedidoQr')->name('pedidos.qr');
+        Route::post('/pedidos/{id}/revisar-bnb', 'pedidoRevisarBnb')->name('pedidos.revisar_bnb');
 
         Route::get('/qr', 'qrs')->name('qr');
         Route::post('/qr', 'qrStore')->name('qr.store');
