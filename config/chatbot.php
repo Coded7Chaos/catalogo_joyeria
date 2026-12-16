@@ -27,6 +27,15 @@ return [
         'max_caracteres_mensaje' => (int) env('CHATBOT_MAX_CARACTERES', 800),
     ],
 
+    // Notice to customers with a paid order not delivered yet, before the 24-hour WhatsApp window closes
+    // (see App\Services\Chatbot\AvisoVentana). Hours are La Paz time; no messages outside them.
+    'aviso_ventana' => [
+        'horas_antes' => (int) env('CHATBOT_AVISO_HORAS_ANTES', 4),
+        'maximo' => (int) env('CHATBOT_AVISO_MAXIMO', 2), // notices per order at most
+        'desde' => 8,
+        'hasta' => 21,
+    ],
+
     // Sales from the TikTok lives: more units than this of one product go to a person to check.
     // (The usual top price is set in the panel: Información del bot > Control del bot.)
     'live' => [

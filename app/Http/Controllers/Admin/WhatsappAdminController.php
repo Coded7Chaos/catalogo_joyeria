@@ -216,13 +216,15 @@ class WhatsappAdminController extends Controller
         return Inertia::render('Admin/Whatsapp/Pedidos', [
             'pedidos' => Venta::query()
                 ->where('origen', 'whatsapp')
-                ->when($estado !== 'todos', fn ($q) => $q->where('estado', $estado))
+                ->when($estado === 'por_entregar', fn ($q) => $q->where('estado', 'pagado')->whereNull('entregado_at'))
+                ->when(! in_array($estado, ['todos', 'por_entregar'], true), fn ($q) => $q->where('estado', $estado))
                 ->with(['detallesVentas.variante.producto', 'qr', 'contactoWhatsapp', 'verificador:id,nombre'])
                 ->latest('id')
                 ->paginate(20)->withQueryString()
                 ->through(fn (Venta $v) => $this->fichaPedido($v)),
             'estado' => $estado,
             'conteo' => Venta::where('origen', 'whatsapp')->where('estado', 'pendiente')->count(),
+            'por_entregar' => Venta::where('origen', 'whatsapp')->where('estado', 'pagado')->whereNull('entregado_at')->count(),
         ]);
     }
 
@@ -246,6 +248,19 @@ class WhatsappAdminController extends Controller
         }
 
         return back()->with('status', "Pedido #{$id} cancelado.");
+    }
+
+    /** Marks a paid order as delivered, or undoes it. Delivered orders get no more 24-hour notices. */
+    public function pedidoEntregado(int $id)
+    {
+        $venta = Venta::findOrFail($id);
+        if ($venta->estado !== 'pagado') {
+            return back()->withErrors(['pedido' => 'Solo un pedido pagado se puede marcar como entregado.']);
+        }
+
+        $venta->update(['entregado_at' => $venta->entregado_at ? null : now()]);
+
+        return back()->with('status', $venta->entregado_at ? "Pedido #{$id} entregado." : "El pedido #{$id} vuelve a estar por entregar.");
     }
 
     /** Sends a QR for this order: an existing one, or a new image uploaded for its exact total. */
@@ -357,6 +372,7 @@ class WhatsappAdminController extends Controller
         $reglas['chatbot_aprobar_live'] = 'nullable|in:0,1';
         $reglas['chatbot_espera_segundos'] = 'nullable|integer|min:0|max:120';
         $reglas['chatbot_precio_maximo'] = 'nullable|numeric|min:0|max:100000';
+        $reglas['chatbot_aviso_ventana'] = 'nullable|in:0,1';
 
         $datos = $request->validate($reglas);
         Ajuste::guardar(collect($datos)->map(fn ($v) => (string) ($v ?? ''))->all());
@@ -450,6 +466,8 @@ class WhatsappAdminController extends Controller
             ])->all(),
             'verificado_por' => $v->verificador?->nombre,
             'verificado_at' => $v->verificado_at?->toIso8601String(),
+            'entregado_at' => $v->entregado_at?->toIso8601String(),
+            'aviso_ventana_at' => $v->aviso_ventana_at?->toIso8601String(),
             'productos' => $v->detallesVentas->map(fn ($d) => [
                 'nombre' => $d->variante?->producto?->nombre ?? 'Variante '.$d->id_variante,
                 'sku' => $d->variante?->sku,

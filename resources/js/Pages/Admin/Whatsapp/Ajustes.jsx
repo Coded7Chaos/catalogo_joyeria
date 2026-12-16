@@ -198,6 +198,23 @@ export default function Ajustes({ ajustes, uso, zona, webhook, configuracion, mo
                         ayuda="El bot lo envía después del QR y lo adapta: saludo según la hora, monto y productos."
                     />
                     <Campo form={form} clave="chatbot_mensaje_traspaso" etiqueta="Qué decir al pasar el chat a una persona" filas={2} ayuda="Opcional. Ejemplo: Te paso con Mila, ella te escribe en unos minutos." />
+                    <div className="space-y-3 rounded-xl border border-joya-border p-4">
+                        <Interruptor
+                            form={form}
+                            clave="chatbot_aviso_ventana"
+                            etiqueta="Avisar antes de que se cierre la ventana de 24 horas"
+                            ayuda="WhatsApp solo deja escribirle a un cliente hasta 24 horas después de su último mensaje. Si un pedido pagado todavía no se marcó como entregado, unas 4 horas antes de que se cierre le enviamos este mensaje (entre 8:00 y 21:00, como máximo 2 veces por pedido). Cuando responde, tenemos 24 horas más. Es gratis."
+                        />
+                        {form.data.chatbot_aviso_ventana === '1' && (
+                            <Campo
+                                form={form}
+                                clave="chatbot_mensaje_aviso_ventana"
+                                etiqueta="Mensaje del aviso"
+                                filas={3}
+                                ayuda="Termínalo con una pregunta, para que el cliente responda. {pedido} = número del pedido. {confirmacion} = le pide confirmar su punto de entrega y su nombre, o se los pregunta si todavía no los dio. También: {nombre} y {punto}."
+                            />
+                        )}
+                    </div>
                     <Campo form={form} clave="chatbot_mensaje_pago_confirmado" etiqueta="Mensaje cuando verificas un pago" filas={3} ayuda="Se envía al presionar Pago verificado. {pedido} = número del pedido. {entrega} = si la clienta ya dio su punto de entrega y su nombre, se los confirma; si no, le pregunta dónde quiere recogerlo y su nombre y apellido. También: {nombre} y {punto}." />
                     <button disabled={form.processing} className={boton}>
                         Guardar

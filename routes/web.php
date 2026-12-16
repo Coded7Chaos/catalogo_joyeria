@@ -112,6 +112,7 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::get('/pedidos', 'pedidos')->name('pedidos');
         Route::post('/pedidos/{id}/verificar', 'pedidoVerificar')->name('pedidos.verificar');
         Route::post('/pedidos/{id}/cancelar', 'pedidoCancelar')->name('pedidos.cancelar');
+        Route::post('/pedidos/{id}/entregado', 'pedidoEntregado')->name('pedidos.entregado');
         Route::post('/pedidos/{id}/qr', 'pedidoQr')->name('pedidos.qr');
 
         Route::get('/qr', 'qrs')->name('qr');

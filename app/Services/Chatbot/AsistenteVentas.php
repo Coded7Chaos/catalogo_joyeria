@@ -455,7 +455,8 @@ TXT;
                 return "- Pedido #{$v->id}, {$v->estado}".($v->estado === 'pendiente' ? ' de pago' : '').": {$moneda} ".number_format((float) $v->monto_total, 2)
                     .($items ? ". {$items}" : '')
                     .". {$qr}. Comprobante: ".(filled($v->url_comprobante) ? 'recibido' : 'no')
-                    .'. Entrega: '.($v->nombre_entrega && $v->punto_entrega ? "{$v->nombre_entrega}, {$v->punto_entrega}" : 'faltan nombre y punto').'.';
+                    .'. Entrega: '.($v->nombre_entrega && $v->punto_entrega ? "{$v->nombre_entrega}, {$v->punto_entrega}" : 'faltan nombre y punto')
+                    .($v->entregado_at ? '. Ya entregado' : '').'.';
             })->implode("\n");
 
         return "# Este chat\n"

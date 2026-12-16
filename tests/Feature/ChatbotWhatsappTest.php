@@ -18,6 +18,8 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Sleep;
 use App\Jobs\ResponderWhatsapp;
 use App\Models\WhatsappMensaje;
+use App\Services\Chatbot\AvisoVentana;
+use Illuminate\Support\Carbon;
 use RuntimeException;
 use Tests\TestCase;
 
@@ -682,6 +684,123 @@ class ChatbotWhatsappTest extends TestCase
         $qr = QrCobro::firstOrFail();
         $this->assertSame('0.00', $qr->monto);
         $this->assertTrue($qr->reutilizable);
+    }
+
+    // ── Aviso antes de que se cierre la ventana de 24 h ─────────────────
+
+    private function laPaz(string $momento): Carbon
+    {
+        return Carbon::parse($momento, AvisoVentana::ZONA)->utc();
+    }
+
+    private function pedidoPagado(string $ultimoMensaje): Venta
+    {
+        $venta = $this->pedidoConQr(20, 'whatsapp/comprobante.jpg');
+        $venta->update(['estado' => 'pagado', 'nombre_entrega' => 'Dadiva Gutierrez', 'punto_entrega' => 'Paquetería centro']);
+        $venta->contactoWhatsapp->update(['ultimo_entrante_at' => $this->laPaz($ultimoMensaje)]);
+
+        return $venta->fresh();
+    }
+
+    public function test_a_paid_order_not_delivered_gets_a_notice_a_few_hours_before_the_window_closes(): void
+    {
+        $venta = $this->pedidoPagado('2026-12-15 15:00'); // the window closes on the 16th at 15:00
+
+        $this->travelTo($this->laPaz('2026-12-16 10:30'));
+        $this->artisan('chatbot:avisos')->assertSuccessful();
+        $this->assertSame([], $this->enviosWhatsapp()); // too early
+
+        $this->travelTo($this->laPaz('2026-12-16 11:02'));
+        $this->artisan('chatbot:avisos')->assertSuccessful();
+        $this->artisan('chatbot:avisos')->assertSuccessful(); // only once per window
+
+        $envios = $this->enviosWhatsapp();
+        $this->assertCount(1, $envios);
+        $texto = $envios[0]['text']['body'];
+        $this->assertStringContainsString("Tu pedido #{$venta->id} ya está listo", $texto);
+        $this->assertStringContainsString('¿Nos confirmas que lo dejamos en Paquetería centro, a nombre de Dadiva Gutierrez?', $texto);
+        $this->assertSame(1, $venta->fresh()->avisos_ventana);
+        $this->assertSame('bot', WhatsappMensaje::latest('id')->first()->autor);
+
+        // She answers, the window opens again, and a day later she gets a second and last notice.
+        $venta->contactoWhatsapp->update(['ultimo_entrante_at' => $this->laPaz('2026-12-16 12:00')]);
+        $this->travelTo($this->laPaz('2026-12-17 08:10'));
+        $this->artisan('chatbot:avisos');
+        $this->assertCount(2, $this->enviosWhatsapp());
+
+        $venta->contactoWhatsapp->update(['ultimo_entrante_at' => $this->laPaz('2026-12-17 09:00')]);
+        $this->travelTo($this->laPaz('2026-12-18 08:30'));
+        $this->artisan('chatbot:avisos');
+        $this->assertCount(2, $this->enviosWhatsapp());
+    }
+
+    public function test_no_notice_for_delivered_orders_when_it_is_off_or_at_night(): void
+    {
+        $venta = $this->pedidoPagado('2026-12-15 15:00');
+        $this->travelTo($this->laPaz('2026-12-16 12:00'));
+
+        Ajuste::guardar(['chatbot_aviso_ventana' => '0']);
+        $this->artisan('chatbot:avisos');
+        Ajuste::guardar(['chatbot_aviso_ventana' => '1']);
+        $venta->update(['entregado_at' => now()]);
+        $this->artisan('chatbot:avisos');
+        $this->assertSame([], $this->enviosWhatsapp());
+
+        // A window that closes at 1:00 is not announced at night: it goes out at 20:30 the evening before.
+        $venta->update(['entregado_at' => null]);
+        $venta->contactoWhatsapp->update(['ultimo_entrante_at' => $this->laPaz('2026-12-16 01:00')]);
+        $this->travelTo($this->laPaz('2026-12-16 21:40'));
+        $this->artisan('chatbot:avisos');
+        $this->assertSame([], $this->enviosWhatsapp());
+
+        $this->travelTo($this->laPaz('2026-12-16 20:35'));
+        $this->artisan('chatbot:avisos');
+        $this->assertCount(1, $this->enviosWhatsapp());
+    }
+
+    public function test_the_notice_never_goes_out_at_night(): void
+    {
+        $avisos = app(AvisoVentana::class);
+        $hora = fn (string $cierra) => $avisos->momentoAviso($this->laPaz($cierra))->setTimezone(AvisoVentana::ZONA)->format('Y-m-d H:i');
+
+        $this->assertSame('2026-12-16 19:00', $hora('2026-12-16 23:00')); // 4 hours before
+        $this->assertSame('2026-12-15 20:30', $hora('2026-12-16 02:00')); // the evening before
+        $this->assertSame('2026-12-16 08:00', $hora('2026-12-16 11:00')); // in the morning, still in time
+        $this->assertSame('2026-12-15 20:30', $hora('2026-12-16 08:30')); // morning would be too late
+
+        $this->assertFalse($avisos->enHorario($this->laPaz('2026-12-16 21:00')));
+        $this->assertTrue($avisos->enHorario($this->laPaz('2026-12-16 08:00')));
+    }
+
+    public function test_the_notice_asks_for_the_delivery_data_when_missing(): void
+    {
+        $venta = $this->pedidoPagado('2026-12-15 15:00');
+        $venta->update(['nombre_entrega' => null, 'punto_entrega' => null]);
+
+        $this->travelTo($this->laPaz('2026-12-16 11:30'));
+        $this->artisan('chatbot:avisos');
+
+        $this->assertStringContainsString('¿Nos confirmas en qué punto lo quieres recoger y tu nombre y apellido', $this->enviosWhatsapp()[0]['text']['body']);
+    }
+
+    public function test_staff_mark_paid_orders_as_delivered(): void
+    {
+        $venta = $this->pedidoPagado('2026-12-15 15:00');
+        $pendiente = $this->pedidoConQr(30);
+
+        $this->actingAs($this->admin())->get('/admin/whatsapp/pedidos?estado=por_entregar')->assertInertia(fn ($p) => $p
+            ->where('por_entregar', 1)
+            ->has('pedidos.data', 1)
+            ->where('pedidos.data.0.id', $venta->id));
+
+        $this->actingAs($this->admin())->post("/admin/whatsapp/pedidos/{$venta->id}/entregado")->assertSessionHasNoErrors();
+        $this->assertNotNull($venta->fresh()->entregado_at);
+        $this->actingAs($this->admin())->get('/admin/whatsapp/pedidos?estado=por_entregar')->assertInertia(fn ($p) => $p->has('pedidos.data', 0));
+
+        $this->actingAs($this->admin())->post("/admin/whatsapp/pedidos/{$venta->id}/entregado"); // undo
+        $this->assertNull($venta->fresh()->entregado_at);
+
+        $this->actingAs($this->admin())->post("/admin/whatsapp/pedidos/{$pendiente->id}/entregado")->assertSessionHasErrors('pedido');
     }
 }
 
