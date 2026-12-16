@@ -32,7 +32,9 @@ export default function MiCuenta({ status }) {
         e.preventDefault();
         passwordForm.put('/password', {
             preserveScroll: true,
+            preserveState: true, // sigue en la pestaña "Contraseña" para ver el aviso
             onSuccess: () => passwordForm.reset(),
+            onError: () => passwordForm.reset('current_password', 'password', 'password_confirmation'),
         });
     };
 

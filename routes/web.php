@@ -54,6 +54,7 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
     Route::post('/usuarios', [AdminController::class, 'usuarioStore'])->name('admin.usuarios.store');
     Route::put('/usuarios/{id}', [AdminController::class, 'usuarioUpdate'])->name('admin.usuarios.update');
     Route::delete('/usuarios/{id}', [AdminController::class, 'usuarioDestroy'])->name('admin.usuarios.destroy');
+    Route::put('/usuarios/{id}/password', [AdminController::class, 'usuarioPassword'])->name('admin.usuarios.password');
 
     // Categorias
     Route::get('/categorias', [AdminController::class, 'categorias'])->name('admin.categorias');

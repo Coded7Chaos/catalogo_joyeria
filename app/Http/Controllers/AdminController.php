@@ -360,6 +360,33 @@ class AdminController extends Controller
         return back()->with('status', 'Usuario actualizado correctamente.');
     }
 
+    /**
+     * Un administrador pone una contraseña nueva a otro usuario (por ejemplo, si la olvidó).
+     * No pide la contraseña anterior. Para la propia se usa "Mi cuenta".
+     */
+    public function usuarioPassword(Request $request, string $id)
+    {
+        $usuario = Cliente::findOrFail($id);
+
+        if ($usuario->id === auth()->id()) {
+            throw ValidationException::withMessages(['password' => 'Para cambiar tu propia contraseña usa "Mi cuenta".']);
+        }
+
+        $datos = $request->validate([
+            'password' => ['required', 'confirmed', \Illuminate\Validation\Rules\Password::defaults()],
+        ], [
+            ...Cliente::MENSAJES_VALIDACION,
+            'password.required' => 'Escribe la nueva contraseña.',
+        ]);
+
+        $usuario->password = $datos['password']; // el modelo la guarda hasheada (cast 'hashed')
+        // Invalida el "Recordarme" de los dispositivos donde la sesión quedó abierta.
+        $usuario->setRememberToken(Str::random(60));
+        $usuario->save();
+
+        return back()->with('status', "Contraseña de \"{$usuario->nombre}\" restablecida correctamente.");
+    }
+
     public function usuarioDestroy(string $id)
     {
         $usuario = Cliente::findOrFail($id);
