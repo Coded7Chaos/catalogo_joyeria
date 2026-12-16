@@ -9,7 +9,7 @@ class WhatsappContacto extends Model
     protected $table = 'whatsapp_contactos';
 
     protected $fillable = [
-        'wa_id', 'nombre_perfil', 'nombre', 'notas', 'id_cliente', 'modo', 'motivo_humano',
+        'wa_id', 'nombre_perfil', 'nombre', 'notas', 'id_cliente', 'modo', 'aprobacion', 'motivo_humano',
         'ultimo_entrante_at', 'ultimo_mensaje_at', 'no_leidos',
     ];
 
@@ -49,5 +49,10 @@ class WhatsappContacto extends Model
     public function atiendeBot(): bool
     {
         return $this->modo === 'bot';
+    }
+
+    public function aprobado(): bool
+    {
+        return $this->aprobacion === 'aprobado';
     }
 }

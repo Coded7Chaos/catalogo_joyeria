@@ -21,8 +21,20 @@ return [
         'modelo' => env('CHATBOT_MODEL', 'claude-opus-5-5'),
         'esfuerzo' => env('CHATBOT_EFFORT', 'low'),
         'max_tokens' => (int) env('CHATBOT_MAX_TOKENS', 4096),
-        // How many earlier messages of the chat the assistant reads each time.
-        'historial' => (int) env('CHATBOT_HISTORIAL', 30),
+        // How many earlier messages of the chat the assistant reads each time. Fewer messages, cheaper replies.
+        'historial' => (int) env('CHATBOT_HISTORIAL', 16),
+        // A customer message longer than this is cut before it reaches Claude.
+        'max_caracteres_mensaje' => (int) env('CHATBOT_MAX_CARACTERES', 800),
+    ],
+
+    // Opening hours in the admin panel are read in this time zone.
+    'zona_horaria' => env('CHATBOT_ZONA_HORARIA', 'America/La_Paz'),
+
+    // US$ per million tokens, only to estimate the cost in the panel (Anthropic bills the real amount).
+    'precios' => [
+        'claude-haiku-5-5' => ['entrada' => 0.10, 'salida' => 0.50, 'cache_lectura' => 0.01, 'cache_escritura' => 0.125],
+        'claude-sonnet-5-5' => ['entrada' => 2.00, 'salida' => 10.00, 'cache_lectura' => 0.10, 'cache_escritura' => 2.50],
+        'claude-opus-5-5' => ['entrada' => 4.00, 'salida' => 20.00, 'cache_lectura' => 0.20, 'cache_escritura' => 5.00],
     ],
 
     'moneda' => env('CHATBOT_MONEDA', 'Bs'),
