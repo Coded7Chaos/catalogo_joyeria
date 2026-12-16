@@ -2,12 +2,12 @@ import { useForm } from '@inertiajs/react';
 import { useState } from 'react';
 import WhatsappLayout, { boton, input, tarjeta } from '@/Components/Admin/Whatsapp';
 
-function Campo({ form, clave, etiqueta, ayuda, filas = 3, tipo }) {
+function Campo({ form, clave, etiqueta, ayuda, filas = 3, tipo, paso = '0.01' }) {
     return (
         <div>
             <label className="mb-1.5 block text-sm font-medium text-joya-black">{etiqueta}</label>
             {tipo ? (
-                <input type={tipo} step="0.01" min="0" value={form.data[clave]} onChange={(e) => form.setData(clave, e.target.value)} className={input} />
+                <input type={tipo} step={paso} min="0" value={form.data[clave]} onChange={(e) => form.setData(clave, e.target.value)} className={input} />
             ) : (
                 <textarea rows={filas} value={form.data[clave]} onChange={(e) => form.setData(clave, e.target.value)} className={input} />
             )}
@@ -69,6 +69,14 @@ function ControlDelBot({ form, zona }) {
                 etiqueta="Aprobar cada chat nuevo antes de que responda"
                 ayuda="Un número que escribe por primera vez queda 'Por aprobar' hasta que presiones 'Aprobar y que responda el bot'."
             />
+            {form.data.chatbot_requiere_aprobacion === '1' && (
+                <Interruptor
+                    form={form}
+                    clave="chatbot_aprobar_live"
+                    etiqueta="Aprobar solos los chats del live"
+                    ayuda="Si el cliente escribe 'mio' (como 'mio 20'), el chat se aprueba solo y el bot responde. Los demás chats nuevos esperan tu aprobación."
+                />
+            )}
             <Interruptor form={form} clave="chatbot_horario_activo" etiqueta="Responder solo en un horario" ayuda={`Fuera de horario el bot no responde solo. Hora de ${zona}.`} />
             {form.data.chatbot_horario_activo === '1' && (
                 <div className="space-y-3 pl-1">
@@ -94,9 +102,16 @@ function ControlDelBot({ form, zona }) {
                     {form.errors.chatbot_horario_hasta && <p className="text-xs text-red-500">Revisa la hora de fin.</p>}
                 </div>
             )}
+            <Campo
+                form={form}
+                clave="chatbot_espera_segundos" paso="1"
+                etiqueta="Esperar antes de responder (segundos)"
+                tipo="number"
+                ayuda="El bot espera a que el cliente termine de escribir, contando desde su último mensaje, y responde todo junto. Entre 15 y 40 se siente natural."
+            />
             <div className="grid gap-4 sm:grid-cols-2">
-                <Campo form={form} clave="chatbot_max_respuestas_chat_dia" etiqueta="Máximo de respuestas por chat al día" tipo="number" ayuda="Al llegar, el chat pasa a una persona. 0 = sin límite." />
-                <Campo form={form} clave="chatbot_max_respuestas_dia" etiqueta="Máximo de respuestas al día (todos los chats)" tipo="number" ayuda="Al llegar, el bot deja de responder hasta mañana. 0 = sin límite." />
+                <Campo form={form} clave="chatbot_max_respuestas_chat_dia" paso="1" etiqueta="Máximo de respuestas por chat al día" tipo="number" ayuda="Al llegar, el chat pasa a una persona. 0 = sin límite." />
+                <Campo form={form} clave="chatbot_max_respuestas_dia" paso="1" etiqueta="Máximo de respuestas al día (todos los chats)" tipo="number" ayuda="Al llegar, el bot deja de responder hasta mañana. 0 = sin límite." />
             </div>
         </div>
     );
@@ -139,7 +154,7 @@ export default function Ajustes({ ajustes, uso, zona, webhook, configuracion, mo
     const [copiado, setCopiado] = useState(false);
 
     return (
-        <WhatsappLayout activa="ajustes" titulo="Información del bot" descripcion="Lo que el bot sabe de la tienda además del catálogo. Si algo no está aquí, el bot no lo inventa y pasa el chat a una persona.">
+        <WhatsappLayout activa="ajustes" titulo="Información del bot" descripcion="Cómo responde el bot y lo que sabe de la tienda. Si algo no está aquí, el bot no lo inventa y pasa el chat a una persona.">
             <div className="grid gap-6 lg:grid-cols-[1fr_360px]">
                 <form
                     onSubmit={(e) => {
@@ -153,15 +168,28 @@ export default function Ajustes({ ajustes, uso, zona, webhook, configuracion, mo
                     <Campo form={form} clave="chatbot_nombre_tienda" etiqueta="Nombre de la tienda" filas={1} />
                     <Campo form={form} clave="chatbot_presentacion" etiqueta="Sobre la tienda" ayuda="Qué venden, de qué materiales, qué los hace distintos." />
                     <Campo form={form} clave="chatbot_horario" etiqueta="Horario, dirección y contacto" />
-                    <Campo form={form} clave="chatbot_envios" etiqueta="Envíos" ayuda="A qué ciudades, por qué medio y cuánto tardan." />
+                    <Campo
+                        form={form}
+                        clave="chatbot_recojo"
+                        etiqueta="Puntos de entrega"
+                        filas={6}
+                        ayuda="Dónde puede recibir el cliente su pedido: cada lugar con su dirección o referencia, días y horarios, costo, y cómo se entrega (por ejemplo, si le envían un código o una foto del lugar). El bot da esta información después del comprobante."
+                    />
+                    <Campo form={form} clave="chatbot_envios" etiqueta="Envíos a otras ciudades o delivery" ayuda="Opcional. A dónde, por qué medio, cuánto cuesta y cuánto tarda." />
                     <div className="grid gap-4 sm:grid-cols-2">
                         <Campo form={form} clave="chatbot_costo_envio" etiqueta={`Costo de envío (${moneda})`} tipo="number" />
                         <Campo form={form} clave="chatbot_envio_gratis_desde" etiqueta={`Envío gratis desde (${moneda})`} tipo="number" ayuda="Déjalo vacío si nunca es gratis." />
                     </div>
-                    <Campo form={form} clave="chatbot_recojo" etiqueta="Recojo en tienda" ayuda="Dónde y en qué horario se puede recoger." />
                     <Campo form={form} clave="chatbot_politicas" etiqueta="Cambios, devoluciones y garantía" />
                     <Campo form={form} clave="chatbot_preguntas" etiqueta="Preguntas frecuentes" filas={6} ayuda="Una pregunta y su respuesta por párrafo: cuidado de las joyas, tallas, grabados, empaque de regalo…" />
                     <Campo form={form} clave="chatbot_instrucciones" etiqueta="Indicaciones para el bot" ayuda="Por ejemplo: ofrecer siempre la caja de regalo, o no prometer entregas el mismo día." />
+                    <Campo
+                        form={form}
+                        clave="chatbot_mensaje_qr"
+                        etiqueta="Mensaje al enviar el QR"
+                        filas={5}
+                        ayuda="El bot lo envía después del QR y lo adapta: saludo según la hora, monto y productos."
+                    />
                     <Campo form={form} clave="chatbot_mensaje_traspaso" etiqueta="Qué decir al pasar el chat a una persona" filas={2} ayuda="Opcional. Ejemplo: Te paso con Mila, ella te escribe en unos minutos." />
                     <Campo form={form} clave="chatbot_mensaje_pago_confirmado" etiqueta="Mensaje cuando verificas un pago" filas={2} ayuda="{pedido} se cambia por el número del pedido. Se envía al presionar Pago verificado." />
                     <button disabled={form.processing} className={boton}>
@@ -200,7 +228,14 @@ export default function Ajustes({ ajustes, uso, zona, webhook, configuracion, mo
                             <Estado nombre="WHATSAPP_VERIFY_TOKEN" ok={configuracion.whatsapp_verify_token} />
                             <Estado nombre="WHATSAPP_APP_SECRET" ok={configuracion.whatsapp_app_secret} />
                             <Estado nombre="ANTHROPIC_API_KEY" ok={configuracion.anthropic_api_key} />
+                            <Estado nombre="Cron (cada minuto)" ok={configuracion.cron} />
                         </ul>
+                        {!configuracion.cron && (
+                            <div className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+                                Sin el cron el bot responde igual, pero la espera la hace el servidor web y en un live con muchos mensajes puede ponerse lento. En Hostinger: Avanzado, Cron Jobs, cada minuto, con este comando:
+                                <code className="mt-1.5 block break-all rounded bg-white px-2 py-1 text-[11px] text-tinta">{configuracion.comando_cron}</code>
+                            </div>
+                        )}
                         <p className="mt-3 text-xs text-joya-gray">
                             Modelo: <code>{configuracion.modelo}</code>. Asistente {configuracion.activo ? 'encendido' : 'apagado'} (CHATBOT_ACTIVO).
                         </p>

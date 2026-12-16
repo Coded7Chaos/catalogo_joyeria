@@ -167,7 +167,8 @@ class Mensajeria
         $contacto->no_leidos = (int) $contacto->no_leidos + 1;
         $contacto->save();
 
-        if ($tipo === 'imagen' && $urlMedia) {
+        // A screenshot with "mio 20" is a product from the live, not a receipt.
+        if ($tipo === 'imagen' && $urlMedia && ! Pedidos::pareceDelLive($texto)) {
             app(Pedidos::class)->adjuntarComprobante($contacto, $urlMedia);
         }
 

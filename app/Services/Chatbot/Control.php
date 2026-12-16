@@ -5,6 +5,7 @@ namespace App\Services\Chatbot;
 use App\Models\WhatsappContacto;
 use App\Models\WhatsappMensaje;
 use Carbon\CarbonInterface;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -101,6 +102,67 @@ class Control
             ->where('created_at', '>=', $desde)
             ->when($contacto, fn ($q) => $q->where('id_contacto', $contacto->id))
             ->count();
+    }
+
+    /** Seconds to wait after the customer's last message, so several messages get one answer. */
+    public function esperaSegundos(): int
+    {
+        return max(0, min(120, (int) Ajustes::get('chatbot_espera_segundos')));
+    }
+
+    /**
+     * Live buyers write "mio 20": with that setting on, their chat is approved without waiting for a person.
+     * Returns true when it approved the chat now.
+     */
+    public function aprobarSiEsDelLive(WhatsappContacto $contacto): bool
+    {
+        if ($contacto->aprobacion !== 'pendiente' || Ajustes::get('chatbot_aprobar_live') !== '1') {
+            return false;
+        }
+
+        $textos = $contacto->mensajes()->where('direccion', 'entrante')->latest('id')->limit(10)->pluck('texto');
+        if (! $textos->contains(fn ($t) => Pedidos::pareceDelLive($t))) {
+            return false;
+        }
+
+        $contacto->update(['aprobacion' => 'aprobado']);
+
+        return true;
+    }
+
+    /**
+     * Chats where the customer stopped writing at least the waiting time ago and nobody answered yet.
+     * The cron runner (chatbot:responder) answers them.
+     */
+    public function chatsPorResponder(int $limite = 30): \Illuminate\Support\Collection
+    {
+        $ultimaDireccion = '(SELECT m.direccion FROM whatsapp_mensajes m WHERE m.id_contacto = whatsapp_contactos.id ORDER BY m.id DESC LIMIT 1)';
+        $ultimoEntrante = "(SELECT MAX(m.id) FROM whatsapp_mensajes m WHERE m.id_contacto = whatsapp_contactos.id AND m.direccion = 'entrante')";
+
+        return WhatsappContacto::query()
+            ->where('modo', 'bot')
+            ->where('aprobacion', '!=', 'bloqueado')
+            ->when($this->requiereAprobacion(), fn ($q) => $q->where('aprobacion', 'aprobado'))
+            ->where('ultimo_entrante_at', '<=', now()->subSeconds($this->esperaSegundos()))
+            ->where('ultimo_entrante_at', '>=', now()->subHours(config('chatbot.responder_hasta_horas')))
+            ->whereRaw("{$ultimaDireccion} = 'entrante'")
+            ->whereRaw("COALESCE(respondido_hasta, 0) < {$ultimoEntrante}")
+            ->orderBy('ultimo_entrante_at')
+            ->limit($limite)
+            ->get();
+    }
+
+    /** The cron runner calls this every few seconds; the panel uses it to tell whether the cron is set up. */
+    public function latidoCron(): void
+    {
+        Cache::put('chatbot:cron:latido', now()->timestamp, now()->addMinutes(10));
+    }
+
+    public function cronFunciona(): bool
+    {
+        $ultimo = (int) Cache::get('chatbot:cron:latido', 0);
+
+        return $ultimo > 0 && now()->timestamp - $ultimo <= 150;
     }
 
     /** Adds one request to Claude to today's usage. $uso holds the token counts the API returned. */

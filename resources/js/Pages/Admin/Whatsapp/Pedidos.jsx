@@ -21,11 +21,11 @@ function EnviarQr({ pedido }) {
 
     return (
         <div className="rounded-xl border border-dashed border-amber-300 bg-amber-50/60 p-3 text-sm">
-            <p className="mb-2 text-amber-800">Este pedido no tiene QR. Haz uno de {dinero(pedido.total)} en la app del banco y súbelo, o usa uno que ya tengas de ese monto.</p>
+            <p className="mb-2 text-amber-800">Este pedido no tiene QR. Haz uno de {dinero(pedido.total)} en la app del banco y súbelo, o usa uno que ya tengas de ese monto o de monto libre.</p>
             <div className="flex flex-wrap items-center gap-2">
                 {pedido.qrs_disponibles.map((qr) => (
                     <button key={qr.id} onClick={() => enviar({ id_qr: qr.id })} className={botonSuave}>
-                        Enviar QR #{qr.id}
+                        Enviar QR {Number(qr.monto) === 0 ? 'de monto libre' : `#${qr.id}`}
                         {qr.descripcion ? ` (${qr.descripcion})` : ''}
                     </button>
                 ))}
@@ -54,17 +54,7 @@ function Pedido({ p }) {
                         <span className="text-lg font-medium text-tinta">Pedido #{p.id}</span>
                         <span className={`rounded-full px-2.5 py-0.5 text-[11px] uppercase tracking-wider ${colorEstado[p.estado] ?? 'bg-gray-100'}`}>{p.estado}</span>
                     </div>
-                    <div className="text-xs text-joya-gray">
-                        {fecha(p.fecha)}
-                        {p.contacto && (
-                            <>
-                                {' · '}
-                                <Link href={`/admin/whatsapp?c=${p.contacto.id}`} className="text-vino underline underline-offset-4">
-                                    {p.contacto.nombre} (+{p.contacto.wa_id})
-                                </Link>
-                            </>
-                        )}
-                    </div>
+                    <div className="text-xs text-joya-gray">Venta del {fecha(p.fecha)}</div>
                 </div>
                 <div className="text-right">
                     <div className="text-2xl font-medium text-tinta">{dinero(p.total)}</div>
@@ -76,8 +66,50 @@ function Pedido({ p }) {
                 </div>
             </div>
 
+            <dl className="mt-4 grid gap-3 rounded-xl bg-humo/70 p-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                    <dt className="text-[11px] uppercase tracking-wider text-joya-gray">Nombre y apellido</dt>
+                    <dd className="font-medium text-tinta">{p.comprador || <span className="font-normal text-joya-gray">Todavía no lo dio</span>}</dd>
+                </div>
+                <div>
+                    <dt className="text-[11px] uppercase tracking-wider text-joya-gray">Contacto</dt>
+                    <dd className="text-tinta">{p.contacto ? `+${p.contacto.wa_id}` : '—'}</dd>
+                    {p.contacto && p.contacto.nombre !== p.comprador && <dd className="text-xs text-joya-gray">En WhatsApp: {p.contacto.nombre}</dd>}
+                </div>
+                <div>
+                    <dt className="text-[11px] uppercase tracking-wider text-joya-gray">Punto de entrega</dt>
+                    <dd className="text-tinta">{p.punto_entrega || <span className="text-joya-gray">Todavía no lo eligió</span>}</dd>
+                </div>
+                <div className="flex items-center sm:justify-end">
+                    {p.contacto && (
+                        <Link href={`/admin/whatsapp?c=${p.contacto.id}`} className={botonSuave}>
+                            Ver chat
+                        </Link>
+                    )}
+                </div>
+            </dl>
+
             <div className="mt-4 grid gap-4 md:grid-cols-[1fr_auto]">
                 <div className="space-y-3">
+                    {p.items.length > 0 && (
+                        <ul className="flex flex-wrap gap-3">
+                            {p.items.map((it, i) => (
+                                <li key={i} className="w-36 text-xs">
+                                    {it.imagen ? (
+                                        <a href={it.imagen} target="_blank" rel="noreferrer">
+                                            <img src={it.imagen} alt={it.descripcion} className="h-36 w-36 rounded-lg border border-joya-border object-cover" />
+                                        </a>
+                                    ) : (
+                                        <div className="grid h-36 w-36 place-items-center rounded-lg border border-dashed border-joya-border text-joya-gray">Sin captura</div>
+                                    )}
+                                    <div className="mt-1 font-medium text-tinta">
+                                        {it.cantidad} × {dinero(it.precio)}
+                                    </div>
+                                    <div className="text-joya-gray">{it.descripcion}</div>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
                     <ul className="text-sm">
                         {p.productos.map((d, i) => (
                             <li key={i} className="flex justify-between gap-3 border-b border-joya-border/60 py-1.5">
@@ -88,7 +120,7 @@ function Pedido({ p }) {
                             </li>
                         ))}
                     </ul>
-                    {p.observaciones && <p className="whitespace-pre-line text-xs text-joya-gray">{p.observaciones}</p>}
+                    {p.items.length === 0 && p.observaciones && <p className="whitespace-pre-line text-xs text-joya-gray">{p.observaciones}</p>}
                     {p.estado === 'pendiente' && !p.qr && <EnviarQr pedido={p} />}
                 </div>
 
@@ -99,11 +131,13 @@ function Pedido({ p }) {
                             QR enviado
                         </a>
                     )}
-                    {p.comprobante && (
-                        <a href={p.comprobante} target="_blank" rel="noreferrer" className="text-center text-[11px] text-joya-gray">
-                            <img src={p.comprobante} alt="Comprobante" className="h-28 w-28 rounded-lg border border-joya-border object-cover" />
-                            Imagen del cliente
+                    {p.comprobante ? (
+                        <a href={p.comprobante} target="_blank" rel="noreferrer" className="text-center text-[11px] text-joya-gray" title="Abrir el comprobante en grande">
+                            <img src={p.comprobante} alt="Comprobante de pago" className="h-44 w-28 rounded-lg border border-joya-border object-cover object-top" />
+                            Comprobante
                         </a>
+                    ) : (
+                        p.estado === 'pendiente' && <div className="grid h-44 w-28 place-items-center rounded-lg border border-dashed border-joya-border p-2 text-center text-[11px] text-joya-gray">Sin comprobante todavía</div>
                     )}
                 </div>
             </div>
@@ -112,7 +146,7 @@ function Pedido({ p }) {
                 <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-joya-border pt-4">
                     {confirmar ? (
                         <>
-                            <span className="text-sm text-tinta">¿Confirmas que {dinero(p.total)} ya llegó a la cuenta del banco?</span>
+                            <span className="text-sm text-tinta">¿Revisaste el comprobante y confirmas que {dinero(p.total)} ya llegó a la cuenta?</span>
                             <button onClick={() => router.post(`/admin/whatsapp/pedidos/${p.id}/verificar`, {}, { preserveScroll: true })} className={boton}>
                                 Sí, pago verificado
                             </button>
@@ -144,7 +178,7 @@ export default function Pedidos({ pedidos, estado, conteo }) {
         <WhatsappLayout
             activa="pedidos"
             titulo="Pedidos por WhatsApp"
-            descripcion="Revisa en la app del banco que el pago llegó y luego marca el pedido como pagado. Eso descuenta el stock y le avisa al cliente."
+            descripcion="Revisa el comprobante y en la app del banco que el pago llegó; luego marca el pedido como pagado. Eso le avisa al cliente."
         >
             <div className="mb-5 flex flex-wrap gap-2">
                 {filtros.map((f) => (
