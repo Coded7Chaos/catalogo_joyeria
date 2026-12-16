@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Jobs\ResponderWhatsapp;
+use App\Services\Chatbot\Control;
 use App\Services\Chatbot\Mensajeria;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -27,7 +28,7 @@ class WhatsappWebhookController extends Controller
         return response('Forbidden', 403);
     }
 
-    public function recibir(Request $request, Mensajeria $mensajeria)
+    public function recibir(Request $request, Mensajeria $mensajeria, Control $control)
     {
         if (! $this->firmaValida($request)) {
             Log::warning('WhatsApp webhook con firma inválida', ['ip' => $request->ip()]);
@@ -44,11 +45,14 @@ class WhatsappWebhookController extends Controller
             return response('OK', 200);
         }
 
-        if (config('chatbot.activo')) {
-            foreach ($contactos as $contacto) {
-                if ($contacto->refresh()->atiendeBot()) {
-                    ResponderWhatsapp::dispatch($contacto->id)->afterResponse();
-                }
+        foreach ($contactos as $contacto) {
+            $control->aprobarSiEsDelLive($contacto->refresh());
+
+            // Usually the cron runner answers, a few seconds after the customer stops writing.
+            // Without the cron, this request waits that time itself after answering Meta.
+            if (config('chatbot.activo') && $contacto->atiendeBot() && ! $control->cronFunciona()) {
+                $ultimo = (int) $contacto->mensajes()->where('direccion', 'entrante')->max('id');
+                ResponderWhatsapp::dispatch($contacto->id, false, $ultimo)->afterResponse();
             }
         }
 

@@ -4,45 +4,61 @@ namespace App\Jobs;
 
 use App\Models\WhatsappContacto;
 use App\Services\Chatbot\AsistenteVentas;
+use App\Services\Chatbot\Control;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Sleep;
 
 /**
- * Runs right after the webhook has answered Meta (dispatch()->afterResponse()), so no queue worker is needed.
+ * Answers one chat. It runs in three ways, none needing a queue worker:
+ * - from the cron runner (chatbot:responder), the usual way;
+ * - right after the webhook answered Meta (afterResponse), only when the cron is not running:
+ *   then it first waits, and gives up if the customer wrote again (that newer message answers);
+ * - from the panel buttons ($manual).
  */
 class ResponderWhatsapp
 {
     use Dispatchable;
 
-    /** $manual: a person pressed "Responder con el bot" in the panel. */
-    public function __construct(public int $idContacto, public bool $manual = false)
-    {
+    /**
+     * @param  bool  $manual  a person pressed "Responder con el bot" or "Aprobar"
+     * @param  int|null  $esperarTrasMensaje  wait first, and only answer if this is still the customer's last message
+     * @param  bool  $bloquear  wait for another reply to this chat to finish (false: skip the chat)
+     */
+    public function __construct(
+        public int $idContacto,
+        public bool $manual = false,
+        public ?int $esperarTrasMensaje = null,
+        public bool $bloquear = true,
+    ) {
     }
 
-    public function handle(AsistenteVentas $asistente): void
+    public function handle(AsistenteVentas $asistente, Control $control): void
     {
-        $lock = Cache::lock('chatbot:contacto:'.$this->idContacto, 180);
+        if ($this->esperarTrasMensaje !== null) {
+            Sleep::for($control->esperaSegundos())->seconds();
 
-        // Another request is already answering this chat; it re-reads the chat before it finishes.
-        if (! $lock->get()) {
+            $ultimo = WhatsappContacto::find($this->idContacto)?->mensajes()->where('direccion', 'entrante')->max('id');
+            if ((int) $ultimo !== $this->esperarTrasMensaje) {
+                return; // The customer kept writing; the job of their last message answers everything.
+            }
+        }
+
+        $lock = Cache::lock('chatbot:contacto:'.$this->idContacto, 180);
+        try {
+            $tomado = $this->bloquear ? $lock->block(90) : $lock->get();
+        } catch (LockTimeoutException) {
+            $tomado = false;
+        }
+        if (! $tomado) {
             return;
         }
 
         try {
-            for ($i = 0; $i < 3; $i++) {
-                $contacto = WhatsappContacto::find($this->idContacto);
-                if (! $contacto) {
-                    return;
-                }
-
-                $ultimo = $contacto->mensajes()->latest('id')->value('id');
+            $contacto = WhatsappContacto::find($this->idContacto);
+            if ($contacto) {
                 $asistente->responder($contacto, $this->manual);
-
-                // If the customer wrote again while we were answering, answer that too.
-                $ultimoEntrante = $contacto->mensajes()->where('direccion', 'entrante')->latest('id')->value('id');
-                if ($ultimoEntrante <= $ultimo) {
-                    return;
-                }
             }
         } finally {
             $lock->release();

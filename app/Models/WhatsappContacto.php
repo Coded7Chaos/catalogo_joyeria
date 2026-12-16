@@ -9,7 +9,7 @@ class WhatsappContacto extends Model
     protected $table = 'whatsapp_contactos';
 
     protected $fillable = [
-        'wa_id', 'nombre_perfil', 'nombre', 'notas', 'id_cliente', 'modo', 'aprobacion', 'motivo_humano',
+        'wa_id', 'nombre_perfil', 'nombre', 'notas', 'id_cliente', 'modo', 'aprobacion', 'motivo_humano', 'respondido_hasta',
         'ultimo_entrante_at', 'ultimo_mensaje_at', 'no_leidos',
     ];
 

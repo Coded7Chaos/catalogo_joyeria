@@ -27,6 +27,15 @@ return [
         'max_caracteres_mensaje' => (int) env('CHATBOT_MAX_CARACTERES', 800),
     ],
 
+    // Sales from the TikTok lives: limits for what a customer can write as a price ("mio 20").
+    'live' => [
+        'precio_maximo' => (float) env('CHATBOT_PRECIO_MAXIMO', 3000),
+        'cantidad_maxima' => (int) env('CHATBOT_CANTIDAD_MAXIMA', 20),
+    ],
+
+    // The bot answers a waiting chat only if the customer's last message is newer than this.
+    'responder_hasta_horas' => (int) env('CHATBOT_RESPONDER_HASTA_HORAS', 12),
+
     // Opening hours in the admin panel are read in this time zone.
     'zona_horaria' => env('CHATBOT_ZONA_HORARIA', 'America/La_Paz'),
 

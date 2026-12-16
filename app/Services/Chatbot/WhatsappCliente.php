@@ -50,6 +50,24 @@ class WhatsappCliente
     }
 
     /**
+     * Marks the message as read and shows "escribiendo…" to the customer until we send
+     * something or for at most 25 seconds.
+     */
+    public function escribiendo(string $waMessageId): void
+    {
+        if (! $this->configurado()) {
+            return;
+        }
+
+        $this->http()->timeout(5)->post($this->url('messages'), [
+            'messaging_product' => 'whatsapp',
+            'status' => 'read',
+            'message_id' => $waMessageId,
+            'typing_indicator' => ['type' => 'text'],
+        ]);
+    }
+
+    /**
      * Downloads a media file the customer sent and stores it on the public disk.
      * Returns the stored path, or null when it could not be fetched.
      */

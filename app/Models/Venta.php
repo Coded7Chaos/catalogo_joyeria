@@ -18,10 +18,14 @@ class Venta extends Model
         'id_qr',
         'verificado_por',
         'verificado_at',
+        'items_live',
+        'nombre_entrega',
+        'punto_entrega',
     ];
 
     protected $casts = [
         'verificado_at' => 'datetime',
+        'items_live' => 'array',
     ];
 
     public function detallesVentas(){

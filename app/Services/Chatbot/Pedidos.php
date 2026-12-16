@@ -21,83 +21,178 @@ class Pedidos
     }
 
     /**
-     * Creates the order with prices taken from the catalog, never from the chat.
+     * Registers what a customer wants from a TikTok live: each product is a screenshot plus the
+     * price said in the live ("mio 20"). While the customer has not sent a receipt, the open order
+     * is replaced by the new list; after a receipt, a new order is created.
      *
-     * @param  array<int, array{id_variante: int, cantidad: int}>  $items
+     * @param  array<int, array{descripcion: string, precio: float|int|string, cantidad?: int, imagen?: int|null}>  $items
+     * @return array{0: Venta, 1: bool} the order, and whether its total changed (a new QR is needed)
      */
-    public function crear(WhatsappContacto $contacto, array $items, string $entrega, ?string $direccion, ?string $nombre, ?string $nota): Venta
+    public function registrarDelLive(WhatsappContacto $contacto, array $items): array
     {
         if ($items === []) {
             throw new InvalidArgumentException('El pedido no tiene productos.');
         }
 
-        return DB::transaction(function () use ($contacto, $items, $entrega, $direccion, $nombre, $nota) {
-            $lineas = [];
-            $subtotal = 0.0;
+        $lineas = [];
+        foreach ($items as $item) {
+            $lineas[] = $this->lineaDelLive($contacto, (array) $item);
+        }
+        $total = round(collect($lineas)->sum(fn ($l) => $l['precio'] * $l['cantidad']), 2);
 
-            foreach ($items as $item) {
-                $cantidad = max(1, (int) ($item['cantidad'] ?? 1));
-                $variante = Variante::with('producto')->find((int) ($item['id_variante'] ?? 0));
-                if (! $variante || ! $variante->producto) {
-                    throw new InvalidArgumentException('No existe la variante '.($item['id_variante'] ?? '?').'.');
-                }
-                if ($variante->stock < $cantidad) {
-                    throw new InvalidArgumentException("Solo quedan {$variante->stock} unidades de {$variante->producto->nombre} (variante {$variante->id}).");
-                }
-                $precio = (float) $variante->precio;
-                $lineas[] = [$variante, $cantidad, $precio];
-                $subtotal += $precio * $cantidad;
+        return DB::transaction(function () use ($contacto, $lineas, $total) {
+            $imagenes = array_filter(array_column($lineas, 'imagen'));
+
+            // A product screenshot sent after the QR may have been saved as the receipt by mistake.
+            if ($imagenes !== []) {
+                $contacto->ventas()->where('estado', 'pendiente')->whereIn('url_comprobante', $imagenes)->update(['url_comprobante' => '']);
             }
 
-            $envio = $entrega === 'envio' ? Ajustes::costoEnvio($subtotal) : 0.0;
-            $total = round($subtotal + $envio, 2);
+            $venta = $this->pedidoAbierto($contacto);
+            $antes = $venta ? round((float) $venta->monto_total, 2) : null;
 
-            $observaciones = collect([
-                $nombre ? 'Nombre: '.$nombre : null,
-                'Entrega: '.($entrega === 'envio' ? 'envío' : 'recojo en tienda'),
-                $direccion ? 'Dirección: '.$direccion : null,
-                $envio > 0 ? 'Costo de envío: '.number_format($envio, 2) : null,
-                $nota ? 'Nota: '.$nota : null,
-                'WhatsApp: +'.$contacto->wa_id,
-            ])->filter()->implode("\n");
-
-            $venta = Venta::create([
-                'id_cliente' => $contacto->id_cliente,
+            $datos = [
+                'items_live' => $lineas,
                 'monto_total' => $total,
-                'descuento_global' => 0,
-                'url_comprobante' => '',
-                'estado' => 'pendiente',
-                'observaciones' => $observaciones,
-                'origen' => 'whatsapp',
-                'id_contacto_whatsapp' => $contacto->id,
-            ]);
+                'observaciones' => collect($lineas)->map(fn ($l) => "{$l['cantidad']} × {$l['descripcion']} (".number_format($l['precio'], 2).')')
+                    ->push('WhatsApp: +'.$contacto->wa_id)->implode("\n"),
+            ];
 
-            foreach ($lineas as [$variante, $cantidad, $precio]) {
-                $venta->detallesVentas()->create([
-                    'id_variante' => $variante->id,
-                    'cantidad' => $cantidad,
-                    'precio_unitario' => $precio,
-                    'descuento_unitario' => 0,
-                    'subtotal' => round($precio * $cantidad, 2),
+            if ($venta) {
+                $venta->update($datos);
+            } else {
+                $venta = Venta::create($datos + [
+                    'id_cliente' => $contacto->id_cliente,
+                    'descuento_global' => 0,
+                    'url_comprobante' => '',
+                    'estado' => 'pendiente',
+                    'origen' => 'whatsapp',
+                    'id_contacto_whatsapp' => $contacto->id,
                 ]);
             }
 
-            if ($nombre && blank($contacto->nombre)) {
-                $contacto->update(['nombre' => $nombre]);
-            }
-
-            return $venta;
+            return [$venta, $antes === null || $antes !== $total || ! $venta->id_qr];
         });
     }
 
-    /** Finds a free QR whose amount matches the order total exactly. */
+    /** The pending order the customer has not paid yet (no receipt), if any. */
+    public function pedidoAbierto(WhatsappContacto $contacto): ?Venta
+    {
+        return $contacto->ventas()->where('estado', 'pendiente')
+            ->where(fn ($q) => $q->whereNull('url_comprobante')->orWhere('url_comprobante', ''))
+            ->latest('id')->first();
+    }
+
+    /**
+     * Sends the payment QR for the order total. Returns how it went:
+     * 'exacto' (a QR for that amount), 'libre' (an open-amount QR, the amount goes in the caption),
+     * 'sin_qr' (no QR uploaded, the team sends one) or 'fallido' (WhatsApp did not take it).
+     */
+    public function enviarQrDelPedido(Venta $venta): string
+    {
+        $qr = $this->buscarQr($venta);
+        if (! $qr) {
+            if ($venta->id_qr) {
+                DB::transaction(function () use ($venta) {
+                    $this->liberarQr($venta);
+                    $venta->update(['id_qr' => null]);
+                });
+            }
+
+            return 'sin_qr';
+        }
+
+        if (! $this->enviarQr($venta, $qr)) {
+            return 'fallido';
+        }
+
+        return $this->esMontoLibre($qr) ? 'libre' : 'exacto';
+    }
+
+    /** Name and pickup point for the customer's latest order that is not cancelled. */
+    public function guardarEntrega(WhatsappContacto $contacto, string $nombre, string $punto, ?string $nota = null): Venta
+    {
+        $nombre = trim(preg_replace('/\s+/', ' ', $nombre));
+        $punto = trim($punto);
+        if ($nombre === '' || $punto === '') {
+            throw new InvalidArgumentException('Faltan el nombre y apellido o el punto de entrega.');
+        }
+
+        $venta = $contacto->ventas()->whereIn('estado', ['pendiente', 'pagado'])->latest('id')->first();
+        if (! $venta) {
+            throw new InvalidArgumentException('Este cliente todavía no tiene un pedido.');
+        }
+
+        $venta->update([
+            'nombre_entrega' => mb_substr($nombre, 0, 150),
+            'punto_entrega' => mb_substr($punto, 0, 255),
+            'observaciones' => trim(($venta->observaciones ?? '').($nota ? "\nNota: ".mb_substr($nota, 0, 300) : '')),
+        ]);
+
+        if (blank($contacto->nombre)) {
+            $contacto->update(['nombre' => mb_substr($nombre, 0, 120)]);
+        }
+
+        return $venta;
+    }
+
+    /** "mio 20", "mío", "miooo": how buyers claim a product in the live. */
+    public static function pareceDelLive(?string $texto): bool
+    {
+        return (bool) preg_match('/(^|\P{L})m[ií]+[oó]+(\P{L}|$)/iu', (string) $texto);
+    }
+
+    public function esMontoLibre(QrCobro $qr): bool
+    {
+        return round((float) $qr->monto, 2) == 0.0;
+    }
+
+    private function lineaDelLive(WhatsappContacto $contacto, array $item): array
+    {
+        $descripcion = trim((string) ($item['descripcion'] ?? ''));
+        $precio = round((float) str_replace(',', '.', (string) ($item['precio'] ?? 0)), 2);
+        $cantidad = (int) ($item['cantidad'] ?? 1);
+        $maximo = (float) config('chatbot.live.precio_maximo');
+
+        if ($descripcion === '') {
+            throw new InvalidArgumentException('Cada producto necesita una descripción corta.');
+        }
+        if ($precio <= 0 || $precio > $maximo) {
+            throw new InvalidArgumentException("El precio {$precio} no es válido. Pregúntale al cliente el precio que le dijeron en el live.");
+        }
+        if ($cantidad < 1 || $cantidad > config('chatbot.live.cantidad_maxima')) {
+            throw new InvalidArgumentException("La cantidad {$cantidad} no es válida. Para pedidos grandes, pasa el chat a una persona.");
+        }
+
+        return [
+            'descripcion' => mb_substr($descripcion, 0, 120),
+            'cantidad' => $cantidad,
+            'precio' => $precio,
+            'imagen' => isset($item['imagen']) && $item['imagen'] ? $this->imagenDelCliente($contacto, (int) $item['imagen']) : null,
+        ];
+    }
+
+    /** Path of an image the customer sent in this chat, by message id. */
+    private function imagenDelCliente(WhatsappContacto $contacto, int $idMensaje): string
+    {
+        $ruta = $contacto->mensajes()->whereKey($idMensaje)->where('direccion', 'entrante')->where('tipo', 'imagen')->value('url_media');
+        if (blank($ruta)) {
+            throw new InvalidArgumentException("No hay una imagen {$idMensaje} del cliente en este chat.");
+        }
+
+        return $ruta;
+    }
+
+    /** A free QR for the exact total; if there is none, an open-amount QR (amount 0). */
     public function buscarQr(Venta $venta): ?QrCobro
     {
-        return QrCobro::where('monto', round((float) $venta->monto_total, 2))
+        $exacto = QrCobro::where('monto', round((float) $venta->monto_total, 2))
             ->where('estado', 'disponible')
             ->orderByDesc('reutilizable') // keep one-time QRs for when there is no reusable one
             ->orderBy('id')
             ->first();
+
+        return $exacto ?? QrCobro::where('monto', 0)->where('estado', 'disponible')->orderByDesc('reutilizable')->orderBy('id')->first();
     }
 
     /**
@@ -121,8 +216,10 @@ class Pedidos
             return false;
         }
 
-        $moneda = config('chatbot.moneda');
-        $pie = "Pedido #{$venta->id}: {$moneda} ".number_format((float) $venta->monto_total, 2).'. Cuando pagues, envíanos la captura del comprobante por aquí.';
+        $monto = config('chatbot.moneda').' '.number_format((float) $venta->monto_total, 2);
+        $pie = $this->esMontoLibre($qr)
+            ? "Pedido #{$venta->id}: {$monto}. Al pagar con este QR escribe el monto: {$monto}. Luego envíanos la captura del comprobante por aquí."
+            : "Pedido #{$venta->id}: {$monto}. Cuando pagues, envíanos la captura del comprobante por aquí.";
         $mensaje = $this->mensajeria->enviarImagen($contacto, $qr->url_imagen, $pie, $autor, $idAdmin);
 
         return $mensaje->estado !== 'fallido';
@@ -168,10 +265,15 @@ class Pedidos
         });
     }
 
-    /** Saves the last image a customer sent as the receipt of their pending order. */
+    /**
+     * An image that arrives after the QR is most likely the receipt, so it is saved as such
+     * even when nobody (bot or person) answers the chat. The bot can correct it later.
+     */
     public function adjuntarComprobante(WhatsappContacto $contacto, string $rutaImagen): void
     {
-        $venta = $contacto->ventas()->where('estado', 'pendiente')->whereNotNull('id_qr')->latest('id')->first();
+        $venta = $contacto->ventas()->where('estado', 'pendiente')->whereNotNull('id_qr')
+            ->where(fn ($q) => $q->whereNull('url_comprobante')->orWhere('url_comprobante', ''))
+            ->latest('id')->first();
         $venta?->update(['url_comprobante' => $rutaImagen]);
     }
 

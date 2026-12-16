@@ -270,7 +270,7 @@ class WhatsappAdminController extends Controller
             ])
             : QrCobro::findOrFail($datos['id_qr']);
 
-        if (round((float) $qr->monto, 2) !== round((float) $venta->monto_total, 2)) {
+        if (! $this->pedidos->esMontoLibre($qr) && round((float) $qr->monto, 2) !== round((float) $venta->monto_total, 2)) {
             return back()->withErrors(['pedido' => 'El QR es de '.$qr->monto.' y el pedido de '.$venta->monto_total.'. Usa un QR del mismo monto.']);
         }
 
@@ -294,18 +294,20 @@ class WhatsappAdminController extends Controller
 
     public function qrStore(Request $request)
     {
+        $libre = $request->boolean('libre');
         $datos = $request->validate([
             'imagen' => 'required|image|mimes:jpg,jpeg,png|max:5120',
-            'monto' => 'required|numeric|min:0.01|max:9999999',
+            'monto' => $libre ? 'nullable' : 'required|numeric|min:0.01|max:9999999',
             'descripcion' => 'nullable|string|max:255',
             'reutilizable' => 'boolean',
         ], ['imagen.mimes' => 'Sube el QR como JPG o PNG: WhatsApp no envía imágenes WebP.']);
 
+        // An open-amount QR (amount 0): the customer types the amount, so it serves every order.
         QrCobro::create([
-            'monto' => round((float) $datos['monto'], 2),
+            'monto' => $libre ? 0 : round((float) $datos['monto'], 2),
             'url_imagen' => $this->guardarQr($datos['imagen']),
             'descripcion' => $datos['descripcion'] ?? null,
-            'reutilizable' => $request->boolean('reutilizable'),
+            'reutilizable' => $libre || $request->boolean('reutilizable'),
         ]);
 
         return back()->with('status', 'QR guardado.');
@@ -352,6 +354,8 @@ class WhatsappAdminController extends Controller
         $reglas['chatbot_horario_dias'] = ['nullable', 'regex:/^[1-7](,[1-7])*$/'];
         $reglas['chatbot_max_respuestas_chat_dia'] = 'nullable|integer|min:0|max:1000';
         $reglas['chatbot_max_respuestas_dia'] = 'nullable|integer|min:0|max:100000';
+        $reglas['chatbot_aprobar_live'] = 'nullable|in:0,1';
+        $reglas['chatbot_espera_segundos'] = 'nullable|integer|min:0|max:120';
 
         $datos = $request->validate($reglas);
         Ajuste::guardar(collect($datos)->map(fn ($v) => (string) ($v ?? ''))->all());
@@ -431,7 +435,16 @@ class WhatsappAdminController extends Controller
                 'wa_id' => $v->contactoWhatsapp->wa_id,
             ] : null,
             'qr' => $v->qr ? ['id' => $v->qr->id, 'url' => $v->qr->url_publica, 'monto' => (float) $v->qr->monto] : null,
-            'qrs_disponibles' => QrCobro::where('estado', 'disponible')->where('monto', $v->monto_total)->get(['id', 'descripcion', 'reutilizable']),
+            'qrs_disponibles' => QrCobro::where('estado', 'disponible')->whereIn('monto', [$v->monto_total, 0])->orderByDesc('monto')
+                ->get(['id', 'monto', 'descripcion', 'reutilizable']),
+            'comprador' => $v->nombre_entrega,
+            'punto_entrega' => $v->punto_entrega,
+            'items' => collect($v->items_live ?? [])->map(fn ($i) => [
+                'descripcion' => $i['descripcion'] ?? '',
+                'cantidad' => (int) ($i['cantidad'] ?? 1),
+                'precio' => (float) ($i['precio'] ?? 0),
+                'imagen' => filled($i['imagen'] ?? null) ? Storage::disk('public')->url($i['imagen']) : null,
+            ])->all(),
             'verificado_por' => $v->verificador?->nombre,
             'verificado_at' => $v->verificado_at?->toIso8601String(),
             'productos' => $v->detallesVentas->map(fn ($d) => [
@@ -470,6 +483,8 @@ class WhatsappAdminController extends Controller
             'encendido' => $this->control->encendido(),
             'dentro_de_horario' => $this->control->dentroDeHorario(),
             'limite_global' => $this->control->limiteGlobal(),
+            'cron' => $this->control->cronFunciona(),
+            'comando_cron' => 'cd "'.base_path().'" && php artisan schedule:run',
             'modelo' => config('chatbot.claude.modelo'),
         ];
     }
