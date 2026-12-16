@@ -1,6 +1,6 @@
 import { Link, router } from '@inertiajs/react';
 import { useState } from 'react';
-import WhatsappLayout, { boton, botonSuave, dinero, fecha, tarjeta } from '@/Components/Admin/Whatsapp';
+import WhatsappLayout, { boton, botonSuave, dinero, fecha, tarjeta, Ventana } from '@/Components/Admin/Whatsapp';
 
 const filtros = [
     { key: 'pendiente', label: 'Por cobrar' },
@@ -75,6 +75,11 @@ function Pedido({ p }) {
                     <dt className="text-[11px] uppercase tracking-wider text-joya-gray">Contacto</dt>
                     <dd className="text-tinta">{p.contacto ? `+${p.contacto.wa_id}` : '—'}</dd>
                     {p.contacto && p.contacto.nombre !== p.comprador && <dd className="text-xs text-joya-gray">En WhatsApp: {p.contacto.nombre}</dd>}
+                    {p.contacto && p.estado !== 'cancelado' && (
+                        <dd className="mt-1">
+                            <Ventana desde={p.contacto.ultimo_entrante_at} compacto />
+                        </dd>
+                    )}
                 </div>
                 <div>
                     <dt className="text-[11px] uppercase tracking-wider text-joya-gray">Punto de entrega</dt>

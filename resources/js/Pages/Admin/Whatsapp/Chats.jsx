@@ -1,7 +1,7 @@
 import { Link, router, useForm } from '@inertiajs/react';
 import axios from 'axios';
 import { useEffect, useRef, useState } from 'react';
-import WhatsappLayout, { boton, botonSuave, dinero, fecha, input, tarjeta } from '@/Components/Admin/Whatsapp';
+import WhatsappLayout, { boton, botonSuave, dinero, fecha, input, tarjeta, Ventana } from '@/Components/Admin/Whatsapp';
 
 const estadosMensaje = { pendiente: '…', enviado: '✓', entregado: '✓✓', leido: '✓✓', fallido: '!' };
 
@@ -99,6 +99,7 @@ function ListaChats({ contactos, seleccionadoId, filtro }) {
                                     <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] uppercase tracking-wider text-emerald-700">Bot</span>
                                 )}
                                 {c.pedidos_pendientes > 0 && <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] uppercase tracking-wider text-sky-700">Pedido pendiente</span>}
+                                <Ventana desde={c.ultimo_entrante_at} compacto soloSiQuedaPoco />
                             </div>
                         </Link>
                     </li>
@@ -197,6 +198,9 @@ function Conversacion({ inicial }) {
                     <div className="text-xs text-joya-gray">
                         +{contacto.wa_id}
                         {contacto.nombre_perfil && contacto.nombre_perfil !== contacto.nombre_visible && <> · en WhatsApp: {contacto.nombre_perfil}</>}
+                    </div>
+                    <div className="mt-1">
+                        <Ventana desde={contacto.ultimo_entrante_at} />
                     </div>
                 </div>
                 <div className="flex flex-wrap gap-2">

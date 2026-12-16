@@ -356,6 +356,7 @@ class WhatsappAdminController extends Controller
         $reglas['chatbot_max_respuestas_dia'] = 'nullable|integer|min:0|max:100000';
         $reglas['chatbot_aprobar_live'] = 'nullable|in:0,1';
         $reglas['chatbot_espera_segundos'] = 'nullable|integer|min:0|max:120';
+        $reglas['chatbot_precio_maximo'] = 'nullable|numeric|min:0|max:100000';
 
         $datos = $request->validate($reglas);
         Ajuste::guardar(collect($datos)->map(fn ($v) => (string) ($v ?? ''))->all());
@@ -389,6 +390,7 @@ class WhatsappAdminController extends Controller
                 'no_leidos' => $c->no_leidos,
                 'pedidos_pendientes' => $c->pedidos_pendientes,
                 'ultimo_texto' => Str::limit((string) $c->ultimo_texto, 70),
+                'ultimo_entrante_at' => $c->ultimo_entrante_at?->toIso8601String(),
                 'ultimo_mensaje_at' => $c->ultimo_mensaje_at?->toIso8601String(),
             ])->all();
     }
@@ -433,6 +435,7 @@ class WhatsappAdminController extends Controller
                 'id' => $v->contactoWhatsapp->id,
                 'nombre' => $v->contactoWhatsapp->nombre_visible,
                 'wa_id' => $v->contactoWhatsapp->wa_id,
+                'ultimo_entrante_at' => $v->contactoWhatsapp->ultimo_entrante_at?->toIso8601String(),
             ] : null,
             'qr' => $v->qr ? ['id' => $v->qr->id, 'url' => $v->qr->url_publica, 'monto' => (float) $v->qr->monto] : null,
             'qrs_disponibles' => QrCobro::where('estado', 'disponible')->whereIn('monto', [$v->monto_total, 0])->orderByDesc('monto')

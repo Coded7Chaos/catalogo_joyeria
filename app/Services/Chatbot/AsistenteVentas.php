@@ -178,7 +178,17 @@ class AsistenteVentas
 
     private function registrarPedido(WhatsappContacto $contacto, array $entrada): array
     {
-        [$venta, $cambio] = $this->pedidos->registrarDelLive($contacto, array_values((array) ($entrada['productos'] ?? [])));
+        $productos = array_values((array) ($entrada['productos'] ?? []));
+
+        // A price that looks wrong (0, negative, far above the usual) or a big quantity is checked by a person.
+        if ($raro = $this->pedidoRaro($productos)) {
+            $this->pasarAPersona($contacto, 'Revisar el pedido antes de enviar el QR: '.$raro);
+
+            return ['revision' => "Una persona del equipo revisará este pedido antes de enviar el QR ({$raro}). "
+                .'No registres nada más. Agradécele y dile con amabilidad que en un momento alguien del equipo le confirma.'];
+        }
+
+        [$venta, $cambio] = $this->pedidos->registrarDelLive($contacto, $productos);
         $monto = config('chatbot.moneda').' '.number_format((float) $venta->monto_total, 2);
 
         $resultado = ['pedido' => $venta->id, 'total' => $monto];
@@ -197,6 +207,32 @@ class AsistenteVentas
         };
 
         return $resultado;
+    }
+
+    /** Why this order should be checked by a person, or null when it looks normal. */
+    private function pedidoRaro(array $productos): ?string
+    {
+        $moneda = config('chatbot.moneda');
+        $maximo = (float) Ajustes::get('chatbot_precio_maximo');
+        $cantidadMaxima = (int) config('chatbot.live.cantidad_maxima');
+
+        foreach ($productos as $p) {
+            $texto = trim((string) ($p['precio'] ?? ''));
+            $precio = (float) str_replace(',', '.', $texto);
+            $cantidad = (int) ($p['cantidad'] ?? 1);
+
+            if (! is_numeric(str_replace(',', '.', $texto)) || $precio <= 0) {
+                return "el precio escrito ({$texto}) no es válido";
+            }
+            if ($maximo > 0 && $precio > $maximo) {
+                return "precio de {$moneda} {$texto}, más alto que el máximo normal de {$moneda} ".rtrim(rtrim(number_format($maximo, 2, '.', ''), '0'), '.');
+            }
+            if ($cantidadMaxima > 0 && $cantidad > $cantidadMaxima) {
+                return "{$cantidad} unidades de un mismo producto";
+            }
+        }
+
+        return null;
     }
 
     private function guardarEntrega(WhatsappContacto $contacto, array $entrada): array
@@ -384,12 +420,14 @@ No ves las imágenes: llegan como [Imagen N …] con el texto que el cliente esc
 
 # Venta del live, paso a paso
 1. Pedido. Cuando el cliente dice "mio" (o "lo quiero", "me lo llevo") con un precio y mandó la captura, usa registrar_pedido: una unidad de cada producto, el precio que escribió, una descripción corta y el número de su captura.
-   - Si falta el precio, pregúntale con amabilidad cuánto le dijeron en el live. Si falta la captura, pídesela para saber qué producto es. No registres el pedido sin los dos.
+   - Si falta el precio, pregúntale con amabilidad cuánto le dijeron en el live.
+   - Si escribe "mio" con precio pero sin captura, agradécele y recuérdale con amabilidad que envíe la captura de pantalla del producto, para no confundirnos de producto. No registres el pedido ni envíes el QR hasta tener la captura y el precio.
+   - Si el sistema responde que una persona revisará el pedido, no insistas: agradécele y dile que en un momento le confirman.
    - Si manda varias capturas con sus precios, van juntas en el mismo pedido.
    - El sistema envía la imagen del QR al registrar el pedido. Después escribe un mensaje como este, adaptado a la hora, al monto y a los productos (no lo repitas si ya lo enviaste):
      "{$mensajeQr}"
 2. Más unidades o productos antes de pagar. Vuelve a usar registrar_pedido con la lista completa actualizada. Se envía un QR nuevo con el nuevo total: dile que pague con ese y no con el anterior. Si ya mandó el comprobante, registrar_pedido crea un pedido aparte con su propio QR.
-3. Comprobante. Cuando mande su comprobante, agradécele y dile que el equipo revisa el pago. Nunca digas que el pago llegó o que está confirmado: eso lo confirma una persona del equipo.
+3. Comprobante. Cuando mande su comprobante, agradécele y dile que el equipo revisa el pago. Si dice que ya pagó pero no llegó ninguna imagen después del QR, pídele con amabilidad la captura del comprobante. Nunca digas que el pago llegó o que está confirmado: eso lo confirma una persona del equipo.
 4. Entrega. Después del comprobante, cuéntale dónde puede recibir su pedido (según los puntos de entrega de abajo), pregúntale cuál prefiere y pídele su nombre y apellido para la entrega. Con los dos datos, usa guardar_datos_entrega y confírmaselo con calidez.
 - Preguntas sobre días, horarios, costos o tiempos de entrega: responde solo con la información de la tienda.
 - Si manda un audio, pídele con amabilidad que te lo escriba. Si vuelve a mandar audios, usa pasar_a_persona.

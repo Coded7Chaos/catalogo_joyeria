@@ -109,6 +109,13 @@ function ControlDelBot({ form, zona }) {
                 tipo="number"
                 ayuda="El bot espera a que el cliente termine de escribir, contando desde su último mensaje, y responde todo junto. Entre 15 y 40 se siente natural."
             />
+            <Campo
+                form={form}
+                clave="chatbot_precio_maximo" paso="1"
+                etiqueta="Precio máximo normal por producto (Bs)"
+                tipo="number"
+                ayuda="Si la clienta escribe un precio más alto, 0 o que no se entiende, el bot no envía el QR y pasa el chat a una persona para revisarlo. 0 = sin máximo."
+            />
             <div className="grid gap-4 sm:grid-cols-2">
                 <Campo form={form} clave="chatbot_max_respuestas_chat_dia" paso="1" etiqueta="Máximo de respuestas por chat al día" tipo="number" ayuda="Al llegar, el chat pasa a una persona. 0 = sin límite." />
                 <Campo form={form} clave="chatbot_max_respuestas_dia" paso="1" etiqueta="Máximo de respuestas al día (todos los chats)" tipo="number" ayuda="Al llegar, el bot deja de responder hasta mañana. 0 = sin límite." />
@@ -191,7 +198,7 @@ export default function Ajustes({ ajustes, uso, zona, webhook, configuracion, mo
                         ayuda="El bot lo envía después del QR y lo adapta: saludo según la hora, monto y productos."
                     />
                     <Campo form={form} clave="chatbot_mensaje_traspaso" etiqueta="Qué decir al pasar el chat a una persona" filas={2} ayuda="Opcional. Ejemplo: Te paso con Mila, ella te escribe en unos minutos." />
-                    <Campo form={form} clave="chatbot_mensaje_pago_confirmado" etiqueta="Mensaje cuando verificas un pago" filas={2} ayuda="{pedido} se cambia por el número del pedido. Se envía al presionar Pago verificado." />
+                    <Campo form={form} clave="chatbot_mensaje_pago_confirmado" etiqueta="Mensaje cuando verificas un pago" filas={3} ayuda="Se envía al presionar Pago verificado. {pedido} = número del pedido. {entrega} = si la clienta ya dio su punto de entrega y su nombre, se los confirma; si no, le pregunta dónde quiere recogerlo y su nombre y apellido. También: {nombre} y {punto}." />
                     <button disabled={form.processing} className={boton}>
                         Guardar
                     </button>

@@ -228,7 +228,9 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertSame($admin->id, $venta->verificado_por);
         $this->assertSame(3, $this->anillo->fresh()->stock);
         $this->assertSame('usado', $qr->fresh()->estado);
-        $this->assertStringContainsString("#{$venta->id}", $this->enviosWhatsapp()[0]['text']['body']);
+        $aviso = $this->enviosWhatsapp()[0]['text']['body'];
+        $this->assertStringContainsString("#{$venta->id}", $aviso);
+        $this->assertStringContainsString('¿En qué punto te gustaría recogerlo?', $aviso); // no pickup data yet
 
         // A second click does nothing.
         $this->actingAs($admin)->post("/admin/whatsapp/pedidos/{$venta->id}/verificar")->assertSessionHasErrors('pedido');
@@ -505,17 +507,49 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertEquals(15, (float) Venta::latest('id')->first()->monto_total);
     }
 
-    public function test_prices_out_of_range_are_rejected(): void
+    public function test_an_odd_price_goes_to_a_person_and_no_qr_is_sent(): void
     {
+        QrCobro::create(['monto' => 0, 'url_imagen' => 'qr/libre.png', 'reutilizable' => true]);
         $this->claude->respuestas = [
-            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Producto del live', 'precio' => 0, 'cantidad' => 1]]]),
-            FakeClaude::texto('¿Cuánto te dijeron en el live?'),
+            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Producto del live', 'precio' => 450, 'cantidad' => 1]]]),
+            FakeClaude::texto('¡Gracias caserita! En un momento alguien del equipo te confirma.'),
         ];
 
-        $this->webhook([$this->texto('mio')]);
+        $this->webhook([$this->texto('mio 450')]);
 
         $this->assertDatabaseCount('ventas', 0);
-        $this->assertTrue($this->resultadoHerramienta(1)['error']);
+        $this->assertStringContainsString('revisará este pedido', $this->resultadoHerramienta(1)['datos']['revision']);
+        $contacto = WhatsappContacto::first();
+        $this->assertSame('humano', $contacto->modo);
+        $this->assertStringContainsString('máximo normal de Bs 300', $contacto->motivo_humano);
+        $this->assertNull(collect($this->enviosWhatsapp())->firstWhere('type', 'image'));
+        $this->assertStringContainsString('alguien del equipo', $this->enviosWhatsapp()[0]['text']['body']);
+    }
+
+    public function test_zero_or_unreadable_prices_and_big_quantities_also_go_to_a_person(): void
+    {
+        foreach ([['precio' => 0, 'cantidad' => 1], ['precio' => '-20', 'cantidad' => 1], ['precio' => 'veinte', 'cantidad' => 1], ['precio' => 20, 'cantidad' => 15]] as $i => $caso) {
+            WhatsappContacto::query()->delete();
+            $this->claude->respuestas = [FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Producto del live'] + $caso]]), FakeClaude::texto('Ya te confirman.')];
+
+            $this->webhook([$this->texto('mio', "wamid.caso{$i}")]);
+
+            $this->assertSame('humano', WhatsappContacto::first()->modo, json_encode($caso));
+        }
+        $this->assertDatabaseCount('ventas', 0);
+    }
+
+    public function test_the_payment_message_confirms_the_pickup_data_when_the_customer_gave_it(): void
+    {
+        $venta = $this->pedidoConQr(20, 'whatsapp/comprobante.jpg');
+        $venta->update(['nombre_entrega' => 'Dadiva Gutierrez', 'punto_entrega' => 'Paquetería centro']);
+
+        $this->actingAs($this->admin())->post("/admin/whatsapp/pedidos/{$venta->id}/verificar")->assertSessionHasNoErrors();
+
+        $aviso = $this->enviosWhatsapp()[0]['text']['body'];
+        $this->assertStringStartsWith('¡Ya verificamos tu pago!', $aviso);
+        $this->assertStringContainsString('Entrega: Paquetería centro, a nombre de Dadiva Gutierrez.', $aviso);
+        $this->assertStringNotContainsString('{', $aviso);
     }
 
     public function test_the_image_after_the_qr_is_saved_as_receipt_but_a_live_screenshot_is_not(): void
@@ -623,7 +657,7 @@ class ChatbotWhatsappTest extends TestCase
 
     public function test_paid_orders_show_the_buyer_the_chat_the_screenshot_and_the_receipt(): void
     {
-        $contacto = WhatsappContacto::create(['wa_id' => '59177282320', 'nombre_perfil' => 'Magdiel']);
+        $contacto = WhatsappContacto::create(['wa_id' => '59177282320', 'nombre_perfil' => 'Magdiel', 'ultimo_entrante_at' => now()->subHours(20)]);
         Venta::create(['monto_total' => 20, 'url_comprobante' => 'whatsapp/comprobante.jpg', 'observaciones' => '', 'origen' => 'whatsapp', 'estado' => 'pagado',
             'id_contacto_whatsapp' => $contacto->id, 'nombre_entrega' => 'Dadiva Gutierrez', 'punto_entrega' => 'Paquetería centro',
             'items_live' => [['descripcion' => 'Producto del live, plateado', 'cantidad' => 1, 'precio' => 20, 'imagen' => 'whatsapp/captura.jpg']]]);
@@ -634,6 +668,7 @@ class ChatbotWhatsappTest extends TestCase
             ->where('pedidos.data.0.punto_entrega', 'Paquetería centro')
             ->where('pedidos.data.0.contacto.id', $contacto->id)
             ->where('pedidos.data.0.contacto.wa_id', '59177282320')
+            ->where('pedidos.data.0.contacto.ultimo_entrante_at', $contacto->ultimo_entrante_at?->toIso8601String())
             ->where('pedidos.data.0.total', 20)
             ->where('pedidos.data.0.items.0.imagen', '/storage/whatsapp/captura.jpg')
             ->where('pedidos.data.0.comprobante', '/storage/whatsapp/comprobante.jpg'));

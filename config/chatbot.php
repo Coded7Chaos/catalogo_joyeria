@@ -27,10 +27,10 @@ return [
         'max_caracteres_mensaje' => (int) env('CHATBOT_MAX_CARACTERES', 800),
     ],
 
-    // Sales from the TikTok lives: limits for what a customer can write as a price ("mio 20").
+    // Sales from the TikTok lives: more units than this of one product go to a person to check.
+    // (The usual top price is set in the panel: Información del bot > Control del bot.)
     'live' => [
-        'precio_maximo' => (float) env('CHATBOT_PRECIO_MAXIMO', 3000),
-        'cantidad_maxima' => (int) env('CHATBOT_CANTIDAD_MAXIMA', 20),
+        'cantidad_maxima' => (int) env('CHATBOT_CANTIDAD_MAXIMA', 10),
     ],
 
     // The bot answers a waiting chat only if the customer's last message is newer than this.
