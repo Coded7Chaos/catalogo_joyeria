@@ -168,6 +168,12 @@ class Control
     /** Adds one request to Claude to today's usage. $uso holds the token counts the API returned. */
     public function registrarLlamada(array $uso): void
     {
+        if (($uso['proveedor'] ?? 'claude') === 'local') {
+            $this->sumar(['llamadas_local' => 1]);
+
+            return;
+        }
+
         $this->sumar([
             'llamadas' => 1,
             'tokens_entrada' => (int) ($uso['entrada'] ?? 0),
@@ -190,7 +196,7 @@ class Control
         $inicioMes = now($zona)->startOfMonth()->toDateString();
 
         $fila = fn ($query) => (array) $query->selectRaw(
-            'COALESCE(SUM(respuestas),0) respuestas, COALESCE(SUM(llamadas),0) llamadas, '
+            'COALESCE(SUM(respuestas),0) respuestas, COALESCE(SUM(llamadas),0) llamadas, COALESCE(SUM(llamadas_local),0) llamadas_local, '
             .'COALESCE(SUM(tokens_entrada),0) tokens_entrada, COALESCE(SUM(tokens_salida),0) tokens_salida, '
             .'COALESCE(SUM(tokens_cache_lectura),0) tokens_cache_lectura, COALESCE(SUM(tokens_cache_escritura),0) tokens_cache_escritura'
         )->first();

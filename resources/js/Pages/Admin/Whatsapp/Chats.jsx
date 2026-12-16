@@ -23,12 +23,43 @@ function AvisoConfiguracion({ configuracion }) {
     );
 }
 
+function ElegirModelo({ configuracion }) {
+    const actual = configuracion.proveedor;
+    const elegir = (proveedor) => proveedor !== actual && router.post('/admin/whatsapp/proveedor', { proveedor }, { preserveScroll: true });
+    const opciones = [
+        { clave: 'claude', texto: 'Claude', falta: !configuracion.anthropic_api_key && 'Falta ANTHROPIC_API_KEY en el servidor.' },
+        { clave: 'local', texto: `Modelo local`, falta: !configuracion.local_url && 'Falta CHATBOT_LOCAL_URL: mira la guía del modelo local en Información del bot.' },
+    ];
+
+    return (
+        <div className="flex items-center gap-2">
+            <span className="text-xs text-joya-gray">Responde:</span>
+            <div className="flex rounded-full border border-joya-border p-0.5" role="radiogroup" aria-label="Modelo que responde">
+                {opciones.map((o) => (
+                    <button
+                        key={o.clave}
+                        type="button"
+                        role="radio"
+                        aria-checked={actual === o.clave}
+                        onClick={() => elegir(o.clave)}
+                        disabled={Boolean(o.falta) && actual !== o.clave}
+                        title={o.falta || (o.clave === 'local' ? configuracion.local_modelo : configuracion.modelo)}
+                        className={`rounded-full px-3 py-1 text-xs transition-colors disabled:opacity-40 ${actual === o.clave ? 'bg-vino text-white' : 'text-joya-gray hover:text-vino'}`}
+                    >
+                        {o.texto}
+                    </button>
+                ))}
+            </div>
+        </div>
+    );
+}
+
 function ControlBot({ configuracion }) {
     const encendido = configuracion.encendido;
     const cambiar = () => router.post('/admin/whatsapp/encendido', { activo: !encendido }, { preserveScroll: true });
     let detalle = 'Responde solo los chats aprobados.';
     if (!configuracion.activo) detalle = 'Apagado en el servidor (CHATBOT_ACTIVO=false).';
-    else if (!encendido) detalle = 'Los mensajes se guardan, pero Claude no responde ninguno.';
+    else if (!encendido) detalle = 'Los mensajes se guardan, pero el bot no responde ninguno.';
     else if (configuracion.limite_global) detalle = configuracion.limite_global;
     else if (!configuracion.dentro_de_horario) detalle = 'Fuera del horario de respuesta: responde solo si presionas "Responder con el bot".';
 
@@ -39,7 +70,8 @@ function ControlBot({ configuracion }) {
                 <span className={encendido ? 'text-emerald-700' : 'text-red-700'}>{encendido ? 'encendidas' : 'apagadas'}</span>
                 <span className="ml-2 text-xs text-joya-gray">{detalle}</span>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+                <ElegirModelo configuracion={configuracion} />
                 <Link href="/admin/whatsapp/ajustes" className="text-xs text-joya-gray underline underline-offset-4 hover:text-vino">
                     Horario y límites
                 </Link>

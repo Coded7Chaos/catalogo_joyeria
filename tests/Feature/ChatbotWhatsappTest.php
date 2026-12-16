@@ -19,6 +19,8 @@ use Illuminate\Support\Sleep;
 use App\Jobs\ResponderWhatsapp;
 use App\Models\WhatsappMensaje;
 use App\Services\Chatbot\AvisoVentana;
+use App\Services\Chatbot\ClienteConRespaldo;
+use App\Services\Chatbot\ModeloLocal;
 use Illuminate\Support\Carbon;
 use RuntimeException;
 use Tests\TestCase;
@@ -28,6 +30,9 @@ class ChatbotWhatsappTest extends TestCase
     use RefreshDatabase;
 
     private FakeClaude $claude;
+
+    /** Queued answers of the local model (Ollama). */
+    private array $ollama = [];
 
     private Variante $anillo;
 
@@ -51,6 +56,8 @@ class ChatbotWhatsappTest extends TestCase
             'graph.facebook.com/*/media-1' => Http::response(['url' => 'https://lookaside.fbsbx.com/archivo', 'mime_type' => 'image/jpeg']),
             'lookaside.fbsbx.com/*' => Http::response('jpgdata'),
             'graph.facebook.com/*/messages' => fn () => Http::response(['messages' => [['id' => 'wamid.'.uniqid('', true)]]]),
+            // The store's local model (Ollama behind the Cloudflare Tunnel): answers queued in $this->ollama.
+            'ia.test/*' => fn () => array_shift($this->ollama) ?? Http::response(['error' => 'sin respuesta de prueba'], 500),
             '*' => Http::response([], 404),
         ]);
 
@@ -801,6 +808,147 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertNull($venta->fresh()->entregado_at);
 
         $this->actingAs($this->admin())->post("/admin/whatsapp/pedidos/{$pendiente->id}/entregado")->assertSessionHasErrors('pedido');
+    }
+
+    // ── Modelo local de respaldo (Ollama) ───────────────────────────────
+
+    private function usarModeloLocal(string $proveedor = 'local', string $respaldo = '1'): void
+    {
+        config(['chatbot.local.url' => 'https://ia.test', 'chatbot.local.cf_access_id' => 'id.access', 'chatbot.local.cf_access_secret' => 'secreto-access']);
+        Ajuste::guardar(['chatbot_proveedor' => $proveedor, 'chatbot_respaldo' => $respaldo, 'chatbot_local_modelo' => 'gemma4:e4b']);
+        $this->app->instance(ClienteClaude::class, new ClienteConRespaldo($this->claude, app(ModeloLocal::class)));
+    }
+
+    private static function ollama(string $texto = '', array $herramientas = []): \GuzzleHttp\Promise\PromiseInterface
+    {
+        return Http::response([
+            'model' => 'gemma4:e4b',
+            'message' => ['role' => 'assistant', 'content' => $texto]
+                + ($herramientas ? ['tool_calls' => array_map(fn ($h) => ['function' => ['name' => $h[0], 'arguments' => $h[1]]], $herramientas)] : []),
+            'done' => true,
+            'prompt_eval_count' => 900,
+            'eval_count' => 40,
+        ]);
+    }
+
+    private function pedidosAlModeloLocal(): array
+    {
+        return collect(Http::recorded(fn ($r) => str_contains($r->url(), 'ia.test/api/chat')))->map(fn ($par) => $par[0])->values()->all();
+    }
+
+    public function test_the_local_model_takes_the_order_with_the_same_tools(): void
+    {
+        $this->usarModeloLocal();
+        QrCobro::create(['monto' => 20, 'url_imagen' => 'qr/20.png', 'reutilizable' => true]);
+        $this->ollama = [
+            self::ollama('', [['registrar_pedido', ['productos' => [['descripcion' => 'Producto del live', 'precio' => 20, 'cantidad' => 1]]]]]),
+            self::ollama("<think>registrado</think>Buenas noches caserita, te adjunto el QR para el pago de tu producto."),
+        ];
+
+        $this->webhook([$this->texto('mio 20')]);
+
+        $this->assertCount(0, $this->claude->llamadas);
+        $this->assertEquals(20, (float) Venta::firstOrFail()->monto_total);
+        [$imagenQr, $texto] = $this->enviosWhatsapp();
+        $this->assertStringEndsWith('/storage/qr/20.png', $imagenQr['image']['link']);
+        $this->assertSame('Buenas noches caserita, te adjunto el QR para el pago de tu producto.', $texto['text']['body']);
+
+        [$primero, $segundo] = $this->pedidosAlModeloLocal();
+        $this->assertSame('id.access', $primero->header('CF-Access-Client-Id')[0]);
+        $this->assertSame('secreto-access', $primero->header('CF-Access-Client-Secret')[0]);
+        $this->assertSame('gemma4:e4b', $primero['model']);
+        $this->assertFalse($primero['stream']);
+        $this->assertFalse($primero['think']);
+        $this->assertSame('system', $primero['messages'][0]['role']);
+        $this->assertStringContainsString('mio', $primero['messages'][0]['content']);
+        $this->assertSame(['role' => 'user', 'content' => 'mio 20'], $primero['messages'][1]);
+        $this->assertSame(['registrar_pedido', 'guardar_datos_entrega', 'pasar_a_persona'], array_column(array_column($primero['tools'], 'function'), 'name'));
+        $this->assertSame('object', $primero['tools'][0]['function']['parameters']['type']);
+
+        // The second request carries the tool call and its result, in Ollama's format.
+        $segundo = json_decode($segundo->body(), true);
+        $this->assertSame('registrar_pedido', $segundo['messages'][2]['tool_calls'][0]['function']['name']);
+        $this->assertSame(20, $segundo['messages'][2]['tool_calls'][0]['function']['arguments']['productos'][0]['precio']);
+        $this->assertSame('tool', $segundo['messages'][3]['role']);
+        $this->assertSame('registrar_pedido', $segundo['messages'][3]['tool_name']);
+        $this->assertStringContainsString('QR de pago por Bs 20.00', $segundo['messages'][3]['content']);
+
+        $this->assertDatabaseHas('chatbot_uso_diario', ['llamadas_local' => 2, 'llamadas' => 0, 'respuestas' => 1]);
+    }
+
+    public function test_when_claude_fails_the_local_model_answers(): void
+    {
+        $this->usarModeloLocal('claude');
+        $this->claude->error = new RuntimeException('Anthropic no responde');
+        $this->ollama = [self::ollama('¡Hola caserita! ¿Qué producto te gustó?')];
+
+        $this->webhook([$this->texto('hola')]);
+
+        $this->assertCount(1, $this->claude->llamadas);
+        $this->assertSame('¡Hola caserita! ¿Qué producto te gustó?', $this->enviosWhatsapp()[0]['text']['body']);
+        $this->assertSame('bot', WhatsappContacto::first()->modo);
+    }
+
+    public function test_when_the_computer_is_off_claude_answers(): void
+    {
+        $this->usarModeloLocal('local');
+        $this->ollama = [Http::response('Bad gateway', 530)];
+        $this->claude->respuestas = [FakeClaude::texto('Hola caserita')];
+
+        $this->webhook([$this->texto('hola')]);
+
+        $this->assertCount(1, $this->claude->llamadas);
+        $this->assertSame('Hola caserita', $this->enviosWhatsapp()[0]['text']['body']);
+    }
+
+    public function test_without_backup_a_failure_goes_to_a_person(): void
+    {
+        $this->usarModeloLocal('local', '0');
+        $this->ollama = [Http::response('Bad gateway', 530)];
+
+        $this->webhook([$this->texto('hola')]);
+
+        $this->assertCount(0, $this->claude->llamadas);
+        $this->assertSame('humano', WhatsappContacto::first()->modo);
+        $this->assertSame([], $this->enviosWhatsapp());
+    }
+
+    public function test_a_backup_that_was_never_set_up_is_not_called(): void
+    {
+        $this->app->instance(ClienteClaude::class, new ClienteConRespaldo($this->claude, app(ModeloLocal::class)));
+        $this->claude->error = new RuntimeException('Anthropic no responde');
+
+        $this->webhook([$this->texto('hola')]);
+
+        $this->assertSame([], $this->pedidosAlModeloLocal());
+        $this->assertSame('humano', WhatsappContacto::first()->modo);
+    }
+
+    public function test_staff_switch_the_model_from_the_panel_and_test_the_connection(): void
+    {
+        $this->usarModeloLocal('claude');
+        $admin = $this->admin();
+
+        $this->actingAs($admin)->post('/admin/whatsapp/proveedor', ['proveedor' => 'local'])->assertSessionHas('status');
+        $this->assertSame('local', ClienteConRespaldo::proveedor());
+        $this->actingAs($admin)->get('/admin/whatsapp')->assertInertia(fn ($p) => $p
+            ->where('configuracion.proveedor', 'local')
+            ->where('configuracion.local_modelo', 'gemma4:e4b')
+            ->where('configuracion.local_protegido', true));
+
+        // Connected, with the model installed.
+        $this->ollama = [Http::response(['models' => [['name' => 'gemma4:e4b']]]), self::ollama('listo')];
+        $this->actingAs($admin)->post('/admin/whatsapp/modelo-local/probar')->assertSessionHas('status', fn ($s) => str_contains($s, 'Conectado con gemma4:e4b'));
+
+        // The computer does not have that model.
+        $this->ollama = [Http::response(['models' => [['name' => 'gemma4:e2b']]])];
+        $this->actingAs($admin)->post('/admin/whatsapp/modelo-local/probar')->assertSessionHasErrors(['modelo_local' => 'La computadora responde, pero no tiene el modelo gemma4:e4b. Tiene: gemma4:e2b. Descárgalo con: ollama pull gemma4:e4b']);
+
+        // Cloudflare Access sends a login page instead.
+        $this->ollama = [Http::response('', 302, ['Location' => 'https://equipo.cloudflareaccess.com/login'])];
+        $this->actingAs($admin)->post('/admin/whatsapp/modelo-local/probar')->assertSessionHasErrors(['modelo_local' => 'Cloudflare Access no dejó pasar al servidor: revisa CHATBOT_LOCAL_CF_ID y CHATBOT_LOCAL_CF_SECRET.']);
+
+        $this->actingAs($admin)->post('/admin/whatsapp/proveedor', ['proveedor' => 'otro'])->assertSessionHasErrors('proveedor');
     }
 }
 

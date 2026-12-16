@@ -102,6 +102,8 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::post('/chats/{id}/aprobacion', 'aprobacion')->name('aprobacion');
         Route::post('/chats/{id}/responder', 'responder')->name('responder');
         Route::post('/encendido', 'encendido')->name('encendido');
+        Route::post('/proveedor', 'proveedor')->name('proveedor');
+        Route::post('/modelo-local/probar', 'probarModeloLocal')->name('modelo-local.probar');
         Route::get('/estado', 'estado')->name('estado');
 
         Route::get('/contactos', 'contactos')->name('contactos');

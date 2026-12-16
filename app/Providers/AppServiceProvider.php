@@ -12,7 +12,11 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        $this->app->bind(\App\Services\Chatbot\ClienteClaude::class, \App\Services\Chatbot\ClaudeSdk::class);
+        // Claude or the store's local model, as chosen in the panel, each one the backup of the other.
+        $this->app->bind(\App\Services\Chatbot\ClienteClaude::class, fn ($app) => new \App\Services\Chatbot\ClienteConRespaldo(
+            $app->make(\App\Services\Chatbot\ClaudeSdk::class),
+            $app->make(\App\Services\Chatbot\ModeloLocal::class),
+        ));
     }
 
     /**

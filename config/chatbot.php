@@ -27,6 +27,18 @@ return [
         'max_caracteres_mensaje' => (int) env('CHATBOT_MAX_CARACTERES', 800),
     ],
 
+    // Backup model on a computer of the store: Ollama behind a Cloudflare Tunnel protected by
+    // Cloudflare Access (see docs/MODELO_LOCAL.md). Which model answers is chosen in the panel.
+    'local' => [
+        'url' => env('CHATBOT_LOCAL_URL'),                    // e.g. https://ia.tudominio.com
+        'cf_access_id' => env('CHATBOT_LOCAL_CF_ID'),         // Cloudflare Access service token
+        'cf_access_secret' => env('CHATBOT_LOCAL_CF_SECRET'),
+        // Without a graphics card the computer is slow: one answer can take a minute or more.
+        'timeout' => (int) env('CHATBOT_LOCAL_TIMEOUT', 180),
+        'contexto' => (int) env('CHATBOT_LOCAL_CONTEXTO', 8192),
+        'max_tokens' => (int) env('CHATBOT_LOCAL_MAX_TOKENS', 700),
+    ],
+
     // Notice to customers with a paid order not delivered yet, before the 24-hour WhatsApp window closes
     // (see App\Services\Chatbot\AvisoVentana). Hours are La Paz time; no messages outside them.
     'aviso_ventana' => [

@@ -9,6 +9,8 @@ use App\Models\QrCobro;
 use App\Models\Venta;
 use App\Models\WhatsappContacto;
 use App\Services\Chatbot\Ajustes;
+use App\Services\Chatbot\ClienteConRespaldo;
+use App\Services\Chatbot\ModeloLocal;
 use App\Services\Chatbot\Control;
 use App\Services\Chatbot\Mensajeria;
 use App\Services\Chatbot\Pedidos;
@@ -134,6 +136,25 @@ class WhatsappAdminController extends Controller
         Ajuste::guardar(['chatbot_respuestas_activas' => $datos['activo'] ? '1' : '0']);
 
         return back()->with('status', $datos['activo'] ? 'Respuestas del bot encendidas.' : 'Respuestas del bot apagadas: los mensajes se guardan y nadie responde solo.');
+    }
+
+    /** Quick switch between Claude and the store's local model, from the chat page. */
+    public function proveedor(Request $request)
+    {
+        $datos = $request->validate(['proveedor' => 'required|in:claude,local']);
+        Ajuste::guardar(['chatbot_proveedor' => $datos['proveedor']]);
+
+        return back()->with('status', $datos['proveedor'] === 'local'
+            ? 'Ahora responde el modelo local ('.app(ModeloLocal::class)->modelo().').'
+            : 'Ahora responde Claude.');
+    }
+
+    /** Checks from the panel that the local model answers through the tunnel. */
+    public function probarModeloLocal(ModeloLocal $local)
+    {
+        $prueba = $local->probar();
+
+        return $prueba['ok'] ? back()->with('status', $prueba['mensaje']) : back()->withErrors(['modelo_local' => $prueba['mensaje']]);
     }
 
     private function responderAhora(WhatsappContacto $contacto, string $prefijo)
@@ -373,6 +394,9 @@ class WhatsappAdminController extends Controller
         $reglas['chatbot_espera_segundos'] = 'nullable|integer|min:0|max:120';
         $reglas['chatbot_precio_maximo'] = 'nullable|numeric|min:0|max:100000';
         $reglas['chatbot_aviso_ventana'] = 'nullable|in:0,1';
+        $reglas['chatbot_proveedor'] = 'nullable|in:claude,local';
+        $reglas['chatbot_respaldo'] = 'nullable|in:0,1';
+        $reglas['chatbot_local_modelo'] = ['nullable', 'max:100', 'regex:/^[\w.\-:\/]+$/'];
 
         $datos = $request->validate($reglas);
         Ajuste::guardar(collect($datos)->map(fn ($v) => (string) ($v ?? ''))->all());
@@ -507,6 +531,11 @@ class WhatsappAdminController extends Controller
             'cron' => $this->control->cronFunciona(),
             'comando_cron' => 'cd "'.base_path().'" && php artisan schedule:run',
             'modelo' => config('chatbot.claude.modelo'),
+            'proveedor' => ClienteConRespaldo::proveedor(),
+            'respaldo' => Ajustes::get('chatbot_respaldo') === '1',
+            'local_url' => filled(config('chatbot.local.url')),
+            'local_protegido' => app(ModeloLocal::class)->protegido(),
+            'local_modelo' => app(ModeloLocal::class)->modelo(),
         ];
     }
 }
