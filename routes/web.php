@@ -118,7 +118,11 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::delete('/contactos/{id}', 'contactoDestroy')->name('contactos.destroy');
 
         Route::get('/pedidos', 'pedidos')->name('pedidos');
+        Route::get('/pedidos/etiquetas', 'pedidoEtiquetas')->name('pedidos.etiquetas');
         Route::post('/pedidos/{id}/verificar', 'pedidoVerificar')->name('pedidos.verificar');
+        Route::post('/pedidos/{id}/parcial', 'pedidoParcial')->name('pedidos.parcial');
+        Route::post('/pedidos/{id}/pedir-resto', 'pedidoSaldo')->name('pedidos.pedir-resto');
+        Route::post('/pedidos/{id}/nota', 'pedidoNota')->name('pedidos.nota');
         Route::post('/pedidos/{id}/cancelar', 'pedidoCancelar')->name('pedidos.cancelar');
         Route::post('/pedidos/{id}/entregado', 'pedidoEntregado')->name('pedidos.entregado');
         Route::post('/pedidos/{id}/qr', 'pedidoQr')->name('pedidos.qr');

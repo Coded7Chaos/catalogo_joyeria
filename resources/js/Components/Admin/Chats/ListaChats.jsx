@@ -55,8 +55,9 @@ function FilaChat({ c, activo, filtro, vista, acciones }) {
                 href={urlChats({ c: c.id, q: filtro, vista })}
                 preserveState
                 preserveScroll
-                className={`flex gap-3 px-3 py-3 transition-colors sm:px-4 ${activo ? 'bg-rosa/40' : 'hover:bg-humo'}`}
+                className={`relative flex gap-3 px-3 py-3 transition-colors sm:px-4 ${activo ? 'bg-rosa/40' : c.fijado ? 'bg-amber-50 hover:bg-amber-100/70' : 'hover:bg-humo'}`}
             >
+                {c.fijado && <span className="absolute inset-y-0 left-0 w-1 bg-amber-400" aria-hidden="true" />}
                 <Avatar id={c.id} nombre={c.nombre} />
                 <div className="min-w-0 flex-1">
                     <div className="flex items-baseline justify-between gap-2">
@@ -69,7 +70,7 @@ function FilaChat({ c, activo, filtro, vista, acciones }) {
                             {quien}
                             {c.ultimo?.texto || ' '}
                         </span>
-                        {c.fijado && <Icono nombre="fijar" className="h-3.5 w-3.5 shrink-0 text-joya-gray" />}
+                        {c.fijado && <Icono nombre="fijar" className="h-3.5 w-3.5 shrink-0 text-amber-600" />}
                         {sinLeer && <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-vino px-1.5 text-[11px] font-medium text-white">{c.no_leidos}</span>}
                         {/* Room for the menu button that shows on hover. */}
                         <span className="w-0 shrink-0 transition-all group-hover:w-6 [@media(hover:none)]:w-6" />
