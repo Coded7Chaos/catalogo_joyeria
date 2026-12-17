@@ -75,10 +75,10 @@ class Pedidos
         });
     }
 
-    /** The pending order the customer has not paid yet (no receipt), if any. */
+    /** The pending order the customer has not paid yet (no receipt, nothing paid), if any. */
     public function pedidoAbierto(WhatsappContacto $contacto): ?Venta
     {
-        return $contacto->ventas()->where('estado', 'pendiente')
+        return $contacto->ventas()->where('estado', 'pendiente')->where('monto_pagado', 0)
             ->where(fn ($q) => $q->whereNull('url_comprobante')->orWhere('url_comprobante', ''))
             ->latest('id')->first();
     }
@@ -181,10 +181,10 @@ class Pedidos
         return $ruta;
     }
 
-    /** A free QR for the exact total; if there is none, an open-amount QR (amount 0). */
+    /** A free QR for the exact amount owed; if there is none, an open-amount QR (amount 0). */
     public function buscarQr(Venta $venta): ?QrCobro
     {
-        $exacto = QrCobro::where('monto', round((float) $venta->monto_total, 2))
+        $exacto = QrCobro::where('monto', $venta->saldo)
             ->where('estado', 'disponible')
             ->orderByDesc('reutilizable') // keep one-time QRs for when there is no reusable one
             ->orderBy('id')
@@ -214,23 +214,94 @@ class Pedidos
             return false;
         }
 
-        $monto = config('chatbot.moneda').' '.number_format((float) $venta->monto_total, 2);
+        $monto = $this->dinero($venta->saldo);
+        $pedido = (float) $venta->monto_pagado > 0
+            ? "Pedido #{$venta->id}: falta {$monto} (ya recibimos ".$this->dinero($venta->monto_pagado).')'
+            : "Pedido #{$venta->id}: {$monto}";
         $pie = $this->esMontoLibre($qr)
-            ? "Pedido #{$venta->id}: {$monto}. Al pagar con este QR escribe el monto: {$monto}. Luego envíanos la captura del comprobante por aquí."
-            : "Pedido #{$venta->id}: {$monto}. Cuando pagues, envíanos la captura del comprobante por aquí.";
+            ? "{$pedido}. Al pagar con este QR escribe el monto: {$monto}. Luego envíanos la captura del comprobante por aquí."
+            : "{$pedido}. Cuando pagues, envíanos la captura del comprobante por aquí.";
         $mensaje = $this->mensajeria->enviarImagen($contacto, $qr->url_imagen, $pie, $autor, $idAdmin);
 
         return $mensaje->estado !== 'fallido';
     }
 
-    /** A person checked the bank and confirms the payment. */
-    public function verificarPago(Venta $venta, int $idAdmin): void
+    /**
+     * Part of the money arrived (say 25 of 30). It is recorded with its receipt and the order stays
+     * pending for the rest; the receipt slot is freed so the next receipt is saved too.
+     */
+    public function registrarPagoParcial(Venta $venta, float $monto, int $idAdmin): void
     {
         if ($venta->estado !== 'pendiente') {
             throw new InvalidArgumentException('Este pedido ya no está pendiente.');
         }
+        $monto = round($monto, 2);
+        if ($monto <= 0) {
+            throw new InvalidArgumentException('Escribe cuánto llegó.');
+        }
+        if ($monto >= $venta->saldo) {
+            throw new InvalidArgumentException('Con '.$this->dinero($monto).' ya se paga todo lo que falta ('.$this->dinero($venta->saldo).'). Usa «Pago verificado».');
+        }
 
-        DB::transaction(function () use ($venta, $idAdmin) {
+        DB::transaction(function () use ($venta, $monto, $idAdmin) {
+            // A one-time QR was already paid with, even if not in full: it can't go to another order.
+            if ($venta->qr && ! $venta->qr->reutilizable) {
+                $venta->qr->update(['estado' => 'usado']);
+            }
+            $venta->update([
+                'pagos' => [...($venta->pagos ?? []), $this->pago($venta, $monto, $idAdmin)],
+                'monto_pagado' => round((float) $venta->monto_pagado + $monto, 2),
+                'url_comprobante' => '',
+            ]);
+        });
+    }
+
+    /**
+     * Asks the customer by WhatsApp for what is still owed, with a QR for that amount if there is one.
+     * Returns 'exacto', 'libre', 'sin_qr' (the message went without a QR) or 'cerrada' (24 hours passed).
+     */
+    public function pedirSaldo(Venta $venta): string
+    {
+        if ($venta->estado !== 'pendiente' || $venta->saldo <= 0) {
+            throw new InvalidArgumentException('Este pedido no tiene nada por cobrar.');
+        }
+        $contacto = $venta->contactoWhatsapp;
+        if (! $contacto || ! $contacto->ventana_abierta) {
+            return 'cerrada';
+        }
+
+        $qr = $this->buscarQr($venta);
+        if ($qr) {
+            return $this->enviarQr($venta, $qr) ? ($this->esMontoLibre($qr) ? 'libre' : 'exacto') : 'cerrada';
+        }
+
+        $this->mensajeria->enviarTexto($contacto, "¡Gracias! Recibimos {$this->dinero($venta->monto_pagado)} de tu pedido #{$venta->id}. "
+            ."Falta {$this->dinero($venta->saldo)} para completarlo: en un momento te enviamos el QR para pagar el resto.", 'bot');
+
+        return 'sin_qr';
+    }
+
+    /**
+     * A person checked the bank and confirms the payment. With $aceptarComoEsta the order counts as
+     * paid with what already arrived, and the rest is forgiven.
+     */
+    public function verificarPago(Venta $venta, int $idAdmin, bool $aceptarComoEsta = false): void
+    {
+        if ($venta->estado !== 'pendiente') {
+            throw new InvalidArgumentException('Este pedido ya no está pendiente.');
+        }
+        if ($aceptarComoEsta && (float) $venta->monto_pagado <= 0) {
+            throw new InvalidArgumentException('Este pedido no tiene ningún pago registrado.');
+        }
+
+        DB::transaction(function () use ($venta, $idAdmin, $aceptarComoEsta) {
+            if (! $aceptarComoEsta) {
+                $venta->update([
+                    'pagos' => [...($venta->pagos ?? []), $this->pago($venta, $venta->saldo, $idAdmin)],
+                    'monto_pagado' => $venta->monto_total,
+                ]);
+            }
+
             foreach ($venta->detallesVentas as $detalle) {
                 Variante::whereKey($detalle->id_variante)->update([
                     'stock' => DB::raw('CASE WHEN stock >= '.(int) $detalle->cantidad.' THEN stock - '.(int) $detalle->cantidad.' ELSE 0 END'),
@@ -291,6 +362,21 @@ class Pedidos
             ->where(fn ($q) => $q->whereNull('url_comprobante')->orWhere('url_comprobante', ''))
             ->latest('id')->first();
         $venta?->update(['url_comprobante' => $rutaImagen]);
+    }
+
+    private function pago(Venta $venta, float $monto, int $idAdmin): array
+    {
+        return [
+            'monto' => round($monto, 2),
+            'fecha' => now()->toIso8601String(),
+            'por' => $idAdmin,
+            'comprobante' => filled($venta->url_comprobante) ? $venta->url_comprobante : null,
+        ];
+    }
+
+    private function dinero(float|string|null $monto): string
+    {
+        return config('chatbot.moneda').' '.number_format((float) $monto, 2);
     }
 
     private function liberarQr(Venta $venta): void

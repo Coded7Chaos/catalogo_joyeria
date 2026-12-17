@@ -9,10 +9,13 @@ class Venta extends Model
     protected $fillable= [
         'id_cliente',
         'monto_total',
+        'monto_pagado',
+        'pagos',
         'descuento_global',
         'url_comprobante',
         'estado',
         'observaciones',
+        'nota_interna',
         'origen',
         'id_contacto_whatsapp',
         'id_qr',
@@ -31,7 +34,15 @@ class Venta extends Model
         'entregado_at' => 'datetime',
         'aviso_ventana_at' => 'datetime',
         'items_live' => 'array',
+        'pagos' => 'array',
+        'monto_pagado' => 'decimal:2',
     ];
+
+    /** What the customer still owes. Zero once paid in full; on an order accepted as paid it is the amount forgiven. */
+    public function getSaldoAttribute(): float
+    {
+        return max(0, round((float) $this->monto_total - (float) $this->monto_pagado, 2));
+    }
 
     public function detallesVentas(){
         return $this->hasMany(DetalleVenta::class, 'id_venta');
@@ -52,6 +63,4 @@ class Venta extends Model
     public function verificador(){
         return $this->belongsTo(Cliente::class, 'verificado_por');
     }
-
-    
 }

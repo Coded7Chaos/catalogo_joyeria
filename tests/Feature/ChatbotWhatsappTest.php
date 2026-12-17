@@ -10,6 +10,7 @@ use App\Models\QrCobro;
 use App\Models\Variante;
 use App\Models\Venta;
 use App\Models\WhatsappContacto;
+use App\Services\Chatbot\Pedidos;
 use App\Services\Chatbot\ClienteClaude;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -797,7 +798,7 @@ class ChatbotWhatsappTest extends TestCase
         $pendiente = $this->pedidoConQr(30);
 
         $this->actingAs($this->admin())->get('/admin/whatsapp/pedidos?estado=por_entregar')->assertInertia(fn ($p) => $p
-            ->where('por_entregar', 1)
+            ->where('conteos.por_entregar', 1)
             ->has('pedidos.data', 1)
             ->where('pedidos.data.0.id', $venta->id));
 
@@ -809,6 +810,112 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertNull($venta->fresh()->entregado_at);
 
         $this->actingAs($this->admin())->post("/admin/whatsapp/pedidos/{$pendiente->id}/entregado")->assertSessionHasErrors('pedido');
+    }
+
+    // ── Pagos parciales, notas, búsqueda y etiquetas ────────────────────
+
+    public function test_a_partial_payment_keeps_the_order_open_for_the_rest(): void
+    {
+        $venta = $this->pedidoConQr(30, 'whatsapp/comprobante-1.jpg');
+        $admin = $this->admin();
+
+        $this->actingAs($admin)->post("/admin/whatsapp/pedidos/{$venta->id}/parcial", ['monto' => 25])->assertSessionHasNoErrors();
+
+        $venta->refresh();
+        $this->assertSame('pendiente', $venta->estado);
+        $this->assertSame('25.00', $venta->monto_pagado);
+        $this->assertSame(5.0, $venta->saldo);
+        $this->assertSame('whatsapp/comprobante-1.jpg', $venta->pagos[0]['comprobante']);
+        $this->assertSame('', $venta->url_comprobante); // the next receipt is saved too
+        $this->assertSame([], $this->enviosWhatsapp()); // nothing is written to the customer unless asked
+        $this->assertNull(app(Pedidos::class)->pedidoAbierto($venta->contactoWhatsapp)); // a new "mio" won't replace this order
+
+        $this->actingAs($admin)->get('/admin/whatsapp/pedidos')->assertInertia(fn ($p) => $p
+            ->where('conteos.deuda', 5)
+            ->where('conteos.parciales', 1)
+            ->where('pedidos.data.0.pagado', 25)
+            ->where('pedidos.data.0.saldo', 5)
+            ->where('pedidos.data.0.pagos.0.comprobante', '/storage/whatsapp/comprobante-1.jpg'));
+
+        // What arrives can't cover everything or more: that is "Pago verificado".
+        $this->actingAs($admin)->post("/admin/whatsapp/pedidos/{$venta->id}/parcial", ['monto' => 5])->assertSessionHasErrors('pedido');
+
+        // The rest arrives.
+        $this->actingAs($admin)->post("/admin/whatsapp/pedidos/{$venta->id}/verificar")->assertSessionHasNoErrors();
+        $venta->refresh();
+        $this->assertSame('pagado', $venta->estado);
+        $this->assertSame('30.00', $venta->monto_pagado);
+        $this->assertSame([25.0, 5.0], array_map(fn ($p) => (float) $p['monto'], $venta->pagos));
+    }
+
+    public function test_the_bot_asks_for_the_rest_only_when_staff_choose_it(): void
+    {
+        $venta = $this->pedidoConQr(30);
+        QrCobro::create(['monto' => 5, 'url_imagen' => 'qr/5.png', 'reutilizable' => true]);
+
+        $this->actingAs($this->admin())->post("/admin/whatsapp/pedidos/{$venta->id}/parcial", ['monto' => 25, 'pedir_resto' => true])->assertRedirect()->assertSessionHasNoErrors();
+
+        $envio = $this->enviosWhatsapp()[0];
+        $this->assertSame('image', $envio['type']);
+        $this->assertStringContainsString('falta Bs 5.00 (ya recibimos Bs 25.00)', $envio['image']['caption']);
+
+        // Without a QR for the rest, the customer is told one is coming.
+        $otra = $this->pedidoConQr(40);
+        $this->actingAs($this->admin())->post("/admin/whatsapp/pedidos/{$otra->id}/parcial", ['monto' => 15])->assertSessionHasNoErrors();
+        $this->actingAs($this->admin())->post("/admin/whatsapp/pedidos/{$otra->id}/pedir-resto")->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertStringContainsString('Falta Bs 25.00', collect($this->enviosWhatsapp())->last()['text']['body']);
+    }
+
+    public function test_staff_can_accept_an_order_with_what_was_paid(): void
+    {
+        $venta = $this->pedidoConQr(30);
+        $admin = $this->admin();
+
+        $this->actingAs($admin)->post("/admin/whatsapp/pedidos/{$venta->id}/verificar", ['aceptar' => true])->assertSessionHasErrors('pedido'); // nothing paid yet
+
+        $this->actingAs($admin)->post("/admin/whatsapp/pedidos/{$venta->id}/parcial", ['monto' => 25]);
+        $this->actingAs($admin)->post("/admin/whatsapp/pedidos/{$venta->id}/verificar", ['aceptar' => true])->assertSessionHasNoErrors();
+
+        $venta->refresh();
+        $this->assertSame('pagado', $venta->estado);
+        $this->assertSame('25.00', $venta->monto_pagado);
+        $this->assertCount(1, $venta->pagos);
+    }
+
+    public function test_orders_have_tabs_search_notes_and_printable_labels(): void
+    {
+        $porCobrar = $this->pedidoConQr(30);
+        $porCobrar->update(['nombre_entrega' => 'Valeria Gutiérrez', 'punto_entrega' => 'Plaza San Pedro']);
+        $pagado = $this->pedidoPagado('2026-12-15 15:00');
+        $entregado = $this->pedidoPagado('2026-12-15 16:00');
+        $entregado->update(['entregado_at' => now()]);
+        $cancelado = $this->pedidoConQr(20);
+        $cancelado->update(['estado' => 'cancelado']);
+        $admin = $this->admin();
+
+        $ids = fn (string $url) => collect($this->actingAs($admin)->get($url)->viewData('page')['props']['pedidos']['data'])->pluck('id')->all();
+
+        $this->assertSame([$porCobrar->id], $ids('/admin/whatsapp/pedidos'));
+        $this->assertSame([$pagado->id], $ids('/admin/whatsapp/pedidos?estado=por_entregar'));
+        $this->assertSame([$entregado->id], $ids('/admin/whatsapp/pedidos?estado=entregados'));
+        $this->assertSame([$cancelado->id], $ids('/admin/whatsapp/pedidos?estado=cancelados'));
+        $this->assertSame([$pagado->id], $ids('/admin/whatsapp/pedidos?estado=pagado')); // old links
+
+        // Search looks in every tab: order number, name, phone number.
+        $this->assertSame([$entregado->id], $ids("/admin/whatsapp/pedidos?q=%23{$entregado->id}"));
+        $this->assertSame([$porCobrar->id], $ids('/admin/whatsapp/pedidos?q=valeria'));
+        $this->assertCount(4, $ids('/admin/whatsapp/pedidos?q=70000001'));
+
+        $this->actingAs($admin)->post("/admin/whatsapp/pedidos/{$pagado->id}/nota", ['nota' => 'Recoge su hermana'])->assertSessionHasNoErrors();
+        $this->assertSame('Recoge su hermana', $pagado->fresh()->nota_interna);
+        $this->assertSame([$pagado->id], $ids('/admin/whatsapp/pedidos?q=hermana'));
+        $this->actingAs($admin)->post("/admin/whatsapp/pedidos/{$pagado->id}/nota", ['nota' => ''])->assertSessionHasNoErrors();
+        $this->assertNull($pagado->fresh()->nota_interna);
+
+        $pdf = $this->actingAs($admin)->get('/admin/whatsapp/pedidos/etiquetas?estado=por_entregar');
+        $pdf->assertOk()->assertHeader('content-type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF', $pdf->getContent());
+        $this->assertStringContainsString('etiquetas-por-entregar-', $pdf->headers->get('content-disposition'));
     }
 
     // ── Modelo local de respaldo (Ollama) ───────────────────────────────

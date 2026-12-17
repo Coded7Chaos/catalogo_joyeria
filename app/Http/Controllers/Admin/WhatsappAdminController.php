@@ -5,17 +5,20 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Jobs\ResponderWhatsapp;
 use App\Models\Ajuste;
+use App\Models\Cliente;
 use App\Models\QrCobro;
 use App\Models\Venta;
 use App\Models\WhatsappContacto;
 use App\Models\WhatsappMensaje;
 use App\Services\Chatbot\Ajustes;
 use App\Services\Chatbot\ClienteConRespaldo;
-use App\Services\Chatbot\ModeloLocal;
 use App\Services\Chatbot\Control;
 use App\Services\Chatbot\Mensajeria;
+use App\Services\Chatbot\ModeloLocal;
 use App\Services\Chatbot\Pedidos;
 use App\Services\Chatbot\WhatsappCliente;
+use Barryvdh\DomPDF\Facade\Pdf;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
@@ -432,34 +435,226 @@ class WhatsappAdminController extends Controller
 
     // ── Pedidos ──────────────────────────────────────────────────────────
 
+    /** Tabs of the orders page: what each one shows. Old links (?estado=pendiente) still work. */
+    private const PESTANAS_PEDIDOS = ['por_cobrar', 'por_entregar', 'entregados', 'cancelados'];
+
+    private const PESTANAS_ANTIGUAS = ['pendiente' => 'por_cobrar', 'pagado' => 'por_entregar', 'cancelado' => 'cancelados'];
+
     public function pedidos(Request $request)
     {
-        $estado = $request->string('estado', 'pendiente')->toString();
+        [$estado, $q] = $this->filtroPedidos($request);
 
         return Inertia::render('Admin/Whatsapp/Pedidos', [
-            'pedidos' => Venta::query()
-                ->where('origen', 'whatsapp')
-                ->when($estado === 'por_entregar', fn ($q) => $q->where('estado', 'pagado')->whereNull('entregado_at'))
-                ->when(! in_array($estado, ['todos', 'por_entregar'], true), fn ($q) => $q->where('estado', $estado))
+            'pedidos' => $this->consultaPedidos($estado, $q)
                 ->with(['detallesVentas.variante.producto', 'qr', 'contactoWhatsapp', 'verificador:id,nombre'])
                 ->latest('id')
                 ->paginate(20)->withQueryString()
                 ->through(fn (Venta $v) => $this->fichaPedido($v)),
             'estado' => $estado,
-            'conteo' => Venta::where('origen', 'whatsapp')->where('estado', 'pendiente')->count(),
-            'por_entregar' => Venta::where('origen', 'whatsapp')->where('estado', 'pagado')->whereNull('entregado_at')->count(),
+            'filtro' => $q,
+            'conteos' => $this->conteosPedidos(),
         ]);
+    }
+
+    /** Printable labels (US Letter, 8 per page) of the orders in the tab or search being viewed. */
+    public function pedidoEtiquetas(Request $request)
+    {
+        [$estado, $q] = $this->filtroPedidos($request);
+        $pedidos = $this->consultaPedidos($estado, $q)
+            ->with(['detallesVentas.variante.producto', 'contactoWhatsapp'])
+            ->orderByRaw("CASE WHEN punto_entrega IS NULL OR punto_entrega = '' THEN 1 ELSE 0 END")
+            ->orderBy('punto_entrega')->orderBy('id')
+            ->limit(400)->get();
+
+        if ($pedidos->isEmpty()) {
+            return back()->withErrors(['pedido' => 'No hay pedidos para imprimir aquí.']);
+        }
+
+        $titulos = ['por_cobrar' => 'Por cobrar', 'por_entregar' => 'Pagados · por entregar', 'entregados' => 'Entregados', 'cancelados' => 'Cancelados', 'todos' => 'Todos'];
+        $nombre = 'etiquetas-'.str_replace('_', '-', $estado).'-'.now(config('chatbot.zona_horaria'))->format('Y-m-d').'.pdf';
+
+        return Pdf::loadView('pdf.etiquetas', [
+            'paginas' => $pedidos->map(fn (Venta $v) => $this->etiqueta($v))->chunk(8),
+            'titulo' => $q !== '' ? "Búsqueda «{$q}»" : $titulos[$estado],
+            'tienda' => config('app.name'),
+            'fecha' => now(config('chatbot.zona_horaria'))->locale('es')->isoFormat('D [de] MMMM YYYY, HH:mm'),
+        ])->setPaper('letter')->download($nombre);
     }
 
     public function pedidoVerificar(Request $request, int $id)
     {
+        $aceptar = $request->boolean('aceptar');
         try {
-            $this->pedidos->verificarPago(Venta::findOrFail($id), $request->user()->id);
+            $this->pedidos->verificarPago(Venta::findOrFail($id), $request->user()->id, $aceptar);
         } catch (InvalidArgumentException $e) {
             return back()->withErrors(['pedido' => $e->getMessage()]);
         }
 
-        return back()->with('status', "Pago del pedido #{$id} verificado. Se descontó el stock y se avisó al cliente.");
+        return back()->with('status', $aceptar
+            ? "Pedido #{$id} aceptado como pagado con lo que llegó. Se descontó el stock y se avisó al cliente."
+            : "Pago del pedido #{$id} verificado. Se descontó el stock y se avisó al cliente.");
+    }
+
+    /** Part of the money arrived. Optionally, the customer is asked right away for the rest. */
+    public function pedidoParcial(Request $request, int $id)
+    {
+        $datos = $request->validate([
+            'monto' => 'required|numeric|min:0.01|max:9999999',
+            'pedir_resto' => 'boolean',
+        ], ['monto.required' => 'Escribe cuánto llegó.', 'monto.min' => 'Escribe cuánto llegó.']);
+
+        $venta = Venta::with(['qr', 'contactoWhatsapp'])->findOrFail($id);
+        try {
+            $this->pedidos->registrarPagoParcial($venta, (float) $datos['monto'], $request->user()->id);
+        } catch (InvalidArgumentException $e) {
+            return back()->withErrors(['pedido' => $e->getMessage()]);
+        }
+
+        $estado = "Pago parcial del pedido #{$id} guardado: llegó ".$this->dinero($datos['monto']).', falta '.$this->dinero($venta->fresh()->saldo).'.';
+
+        return $request->boolean('pedir_resto') ? $this->pedirResto($venta->fresh(['qr', 'contactoWhatsapp']), $estado) : back()->with('status', $estado);
+    }
+
+    /** The bot writes to the customer asking for what is still owed. */
+    public function pedidoSaldo(int $id)
+    {
+        return $this->pedirResto(Venta::with(['qr', 'contactoWhatsapp'])->findOrFail($id));
+    }
+
+    public function pedidoNota(Request $request, int $id)
+    {
+        $datos = $request->validate(['nota' => 'nullable|string|max:2000']);
+        Venta::findOrFail($id)->update(['nota_interna' => filled($datos['nota'] ?? null) ? trim($datos['nota']) : null]);
+
+        return back()->with('status', "Nota del pedido #{$id} guardada.");
+    }
+
+    private function pedirResto(Venta $venta, string $antes = ''): RedirectResponse
+    {
+        try {
+            $resultado = $this->pedidos->pedirSaldo($venta);
+        } catch (InvalidArgumentException $e) {
+            return back()->withErrors(['pedido' => $e->getMessage()]);
+        }
+
+        $antes = $antes !== '' ? $antes.' ' : '';
+
+        return match ($resultado) {
+            'cerrada' => back()->with($antes !== '' ? ['status' => trim($antes)] : [])->withErrors(['pedido' => 'No se pudo pedir el resto: pasaron más de 24 horas desde el último mensaje del cliente, o WhatsApp lo rechazó.']),
+            'sin_qr' => back()->with('status', $antes.'Se le pidió el resto al cliente. No hay un QR de '.$this->dinero($venta->saldo).' ni de monto libre: envíale uno desde aquí.'),
+            default => back()->with('status', $antes.'Se le pidió el resto al cliente con el QR de '.$this->dinero($venta->saldo).'.'),
+        };
+    }
+
+    /** @return array{0: string, 1: string} the tab and the search text */
+    private function filtroPedidos(Request $request): array
+    {
+        $estado = $request->string('estado', 'por_cobrar')->toString();
+        $estado = self::PESTANAS_ANTIGUAS[$estado] ?? $estado;
+        if (! in_array($estado, [...self::PESTANAS_PEDIDOS, 'todos'], true)) {
+            $estado = 'por_cobrar';
+        }
+
+        return [$estado, trim($request->string('q')->toString())];
+    }
+
+    /** WhatsApp orders of a tab; a search looks in every tab, by order number, name, number or pickup point. */
+    private function consultaPedidos(string $estado, string $q)
+    {
+        $consulta = Venta::query()->where('origen', 'whatsapp');
+
+        if ($q !== '') {
+            $texto = ltrim($q, '#');
+            $digitos = preg_replace('/\D/', '', $texto);
+
+            return $consulta->where(function ($w) use ($texto, $digitos) {
+                if ($digitos !== '' && $digitos === preg_replace('/\s/', '', $texto)) {
+                    $w->orWhere('id', (int) $digitos);
+                    if (strlen($digitos) >= 3) {
+                        $w->orWhereHas('contactoWhatsapp', fn ($c) => $c->where('wa_id', 'like', "%{$digitos}%"));
+                    }
+                }
+                $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $texto).'%';
+                $w->orWhere('nombre_entrega', 'like', $like)
+                    ->orWhere('punto_entrega', 'like', $like)
+                    ->orWhere('nota_interna', 'like', $like)
+                    ->orWhere('observaciones', 'like', $like)
+                    ->orWhereHas('contactoWhatsapp', fn ($c) => $c->where('nombre', 'like', $like)->orWhere('nombre_perfil', 'like', $like));
+            });
+        }
+
+        return match ($estado) {
+            'por_cobrar' => $consulta->where('estado', 'pendiente'),
+            'por_entregar' => $consulta->where('estado', 'pagado')->whereNull('entregado_at'),
+            'entregados' => $consulta->where('estado', 'pagado')->whereNotNull('entregado_at'),
+            'cancelados' => $consulta->where('estado', 'cancelado'),
+            default => $consulta,
+        };
+    }
+
+    /** How many orders each tab has, and exactly how much money is still owed. */
+    private function conteosPedidos(): array
+    {
+        $fila = Venta::where('origen', 'whatsapp')->selectRaw("
+            SUM(CASE WHEN estado = 'pendiente' THEN 1 ELSE 0 END) AS por_cobrar,
+            SUM(CASE WHEN estado = 'pendiente' AND monto_pagado > 0 THEN 1 ELSE 0 END) AS parciales,
+            SUM(CASE WHEN estado = 'pendiente' THEN monto_total - monto_pagado ELSE 0 END) AS deuda,
+            SUM(CASE WHEN estado = 'pagado' AND entregado_at IS NULL THEN 1 ELSE 0 END) AS por_entregar,
+            SUM(CASE WHEN estado = 'pagado' AND entregado_at IS NOT NULL THEN 1 ELSE 0 END) AS entregados,
+            SUM(CASE WHEN estado = 'cancelado' THEN 1 ELSE 0 END) AS cancelados
+        ")->first();
+
+        return [
+            'por_cobrar' => (int) $fila->por_cobrar,
+            'parciales' => (int) $fila->parciales,
+            'deuda' => round((float) $fila->deuda, 2),
+            'por_entregar' => (int) $fila->por_entregar,
+            'entregados' => (int) $fila->entregados,
+            'cancelados' => (int) $fila->cancelados,
+        ];
+    }
+
+    /** What goes on a printed label. */
+    private function etiqueta(Venta $v): array
+    {
+        $lineas = collect($v->items_live ?? [])->map(fn ($i) => [
+            'texto' => ($i['cantidad'] ?? 1).' × '.($i['descripcion'] ?? 'Producto del live'),
+            'monto' => (float) ($i['precio'] ?? 0) * (int) ($i['cantidad'] ?? 1),
+        ])->concat($v->detallesVentas->map(fn ($d) => [
+            'texto' => $d->cantidad.' × '.($d->variante?->producto?->nombre ?? 'Producto'),
+            'monto' => (float) $d->subtotal,
+        ]));
+
+        // Four product lines fit on the label (three with a note); one more if it is the last one.
+        $caben = ! $v->nota_interna ? 4 : (mb_strlen($v->nota_interna) > 70 ? 2 : 3);
+        $caben = $lineas->count() === $caben + 1 ? $caben + 1 : $caben;
+
+        return [
+            'id' => $v->id,
+            'nombre' => $v->nombre_entrega ?: $v->contactoWhatsapp?->nombre_visible ?: 'Sin nombre',
+            'sin_nombre_entrega' => blank($v->nombre_entrega),
+            'telefono' => $v->contactoWhatsapp ? '+'.$v->contactoWhatsapp->wa_id : null,
+            'punto' => $v->punto_entrega,
+            'lineas' => $lineas->take($caben)->all(),
+            'mas' => max(0, $lineas->count() - $caben),
+            'total' => $this->dinero($v->monto_total),
+            'estado' => match (true) {
+                $v->estado === 'cancelado' => 'CANCELADO',
+                $v->estado === 'pendiente' && (float) $v->monto_pagado > 0 => 'PAGO PARCIAL · FALTA '.$this->dinero($v->saldo),
+                $v->estado === 'pendiente' => 'POR COBRAR',
+                $v->entregado_at !== null => 'ENTREGADO',
+                $v->saldo > 0 => 'PAGADO (se aceptó con '.$this->dinero($v->saldo).' menos)',
+                default => 'PAGADO',
+            },
+            'alerta' => $v->estado === 'pendiente',
+            'nota' => $v->nota_interna ? Str::limit($v->nota_interna, 95) : null,
+            'fecha' => $v->created_at?->timezone(config('chatbot.zona_horaria'))->format('d/m/Y'),
+        ];
+    }
+
+    private function dinero(float|string|null $monto): string
+    {
+        return config('chatbot.moneda').' '.number_format((float) $monto, 2);
     }
 
     public function pedidoCancelar(int $id)
@@ -501,15 +696,15 @@ class WhatsappAdminController extends Controller
 
         $qr = isset($datos['imagen'])
             ? QrCobro::create([
-                'monto' => $venta->monto_total,
+                'monto' => $venta->saldo,
                 'url_imagen' => $this->guardarQr($datos['imagen']),
                 'descripcion' => 'Pedido #'.$venta->id,
                 'reutilizable' => false,
             ])
             : QrCobro::findOrFail($datos['id_qr']);
 
-        if (! $this->pedidos->esMontoLibre($qr) && round((float) $qr->monto, 2) !== round((float) $venta->monto_total, 2)) {
-            return back()->withErrors(['pedido' => 'El QR es de '.$qr->monto.' y el pedido de '.$venta->monto_total.'. Usa un QR del mismo monto.']);
+        if (! $this->pedidos->esMontoLibre($qr) && round((float) $qr->monto, 2) !== $venta->saldo) {
+            return back()->withErrors(['pedido' => 'El QR es de '.$qr->monto.' y se deben '.$venta->saldo.'. Usa un QR del mismo monto.']);
         }
 
         $enviado = $this->pedidos->enviarQr($venta, $qr, 'humano', $request->user()->id);
@@ -790,7 +985,7 @@ class WhatsappAdminController extends Controller
             'pausa_bot' => $this->control->motivoParaNoResponder($fresco),
             'mensajes' => $mensajes->map(fn ($m) => $this->fichaMensaje($m))->values()->all(),
             'hay_anteriores' => $despues > 0 ? null : ($primero !== null && $contacto->mensajes()->where('id', '<', $primero)->exists()),
-            'pedidos' => $contacto->ventas()->latest('id')->limit(5)->get(['id', 'estado', 'monto_total', 'id_qr', 'created_at']),
+            'pedidos' => $contacto->ventas()->latest('id')->limit(5)->get(['id', 'estado', 'monto_total', 'monto_pagado', 'id_qr', 'created_at']),
             'servidor_at' => now()->toIso8601String(),
         ];
     }
@@ -801,6 +996,10 @@ class WhatsappAdminController extends Controller
             'id' => $v->id,
             'estado' => $v->estado,
             'total' => (float) $v->monto_total,
+            'pagado' => (float) $v->monto_pagado,
+            'saldo' => $v->saldo,
+            'pagos' => $this->pagosDe($v),
+            'nota' => $v->nota_interna,
             'observaciones' => $v->observaciones,
             'comprobante' => $v->url_comprobante ? Storage::disk('public')->url($v->url_comprobante) : null,
             'fecha' => $v->created_at?->toIso8601String(),
@@ -811,7 +1010,7 @@ class WhatsappAdminController extends Controller
                 'ultimo_entrante_at' => $v->contactoWhatsapp->ultimo_entrante_at?->toIso8601String(),
             ] : null,
             'qr' => $v->qr ? ['id' => $v->qr->id, 'url' => $v->qr->url_publica, 'monto' => (float) $v->qr->monto] : null,
-            'qrs_disponibles' => QrCobro::where('estado', 'disponible')->whereIn('monto', [$v->monto_total, 0])->orderByDesc('monto')
+            'qrs_disponibles' => QrCobro::where('estado', 'disponible')->whereIn('monto', [$v->saldo, 0])->orderByDesc('monto')
                 ->get(['id', 'monto', 'descripcion', 'reutilizable']),
             'comprador' => $v->nombre_entrega,
             'punto_entrega' => $v->punto_entrega,
@@ -832,6 +1031,20 @@ class WhatsappAdminController extends Controller
                 'subtotal' => (float) $d->subtotal,
             ])->all(),
         ];
+    }
+
+    /** Each payment that arrived, with its receipt and who checked it. */
+    private function pagosDe(Venta $v): array
+    {
+        $pagos = collect($v->pagos ?? []);
+        $nombres = Cliente::whereIn('id', $pagos->pluck('por')->filter()->unique())->pluck('nombre', 'id');
+
+        return $pagos->map(fn ($p) => [
+            'monto' => (float) $p['monto'],
+            'fecha' => $p['fecha'] ?? null,
+            'por' => $nombres[$p['por'] ?? 0] ?? null,
+            'comprobante' => filled($p['comprobante'] ?? null) ? Storage::disk('public')->url($p['comprobante']) : null,
+        ])->all();
     }
 
     private function validarContacto(Request $request): array

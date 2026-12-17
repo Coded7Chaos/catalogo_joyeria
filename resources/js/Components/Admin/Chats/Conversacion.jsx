@@ -5,7 +5,7 @@ import { boton, botonSuave, dinero, Ventana } from '@/Components/Admin/Whatsapp'
 import Burbuja from './Burbuja';
 import Compositor from './Compositor';
 import { urlChats } from './ListaChats';
-import { Avatar, Icono, MenuAcciones } from './Piezas';
+import { Avatar, Icono, MenuAcciones, Modal } from './Piezas';
 import { dia, mismoDia, useMedia } from './utilidades';
 
 const CADA = 3000; // ms between checks for new messages
@@ -44,6 +44,48 @@ function Visor({ url, alCerrar }) {
     );
 }
 
+/** A note only the team sees (it is the contact's note, also editable in Contacts). */
+function NotaDelChat({ contacto, abierto, alCerrar, alGuardar }) {
+    const [texto, setTexto] = useState(contacto.notas ?? '');
+    const [guardando, setGuardando] = useState(false);
+    useEffect(() => {
+        if (abierto) setTexto(contacto.notas ?? '');
+    }, [abierto]);
+
+    const guardar = (valor) => {
+        setGuardando(true);
+        router.put(`/admin/whatsapp/contactos/${contacto.id}`, { notas: valor }, {
+            preserveScroll: true,
+            preserveState: true,
+            onSuccess: () => {
+                alGuardar(valor || null);
+                alCerrar();
+            },
+            onFinish: () => setGuardando(false),
+        });
+    };
+
+    return (
+        <Modal abierto={abierto} alCerrar={alCerrar} titulo="Nota del chat">
+            <p className="mb-3 text-sm text-joya-gray">Solo la ve el equipo, arriba del chat. Por ejemplo: «paga en la entrega», «cliente frecuente», «quiere el collar en dorado».</p>
+            <textarea value={texto} onChange={(e) => setTexto(e.target.value)} rows={4} maxLength={2000} autoFocus className="w-full rounded-xl border-joya-border text-sm focus:border-vino focus:ring-vino/25" placeholder="Escribe la nota…" />
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+                {contacto.notas && (
+                    <button type="button" disabled={guardando} onClick={() => guardar('')} className="mr-auto text-sm text-red-700 hover:underline">
+                        Borrar nota
+                    </button>
+                )}
+                <button type="button" onClick={alCerrar} className={botonSuave}>
+                    Cancelar
+                </button>
+                <button type="button" disabled={guardando} onClick={() => guardar(texto.trim())} className={boton}>
+                    Guardar nota
+                </button>
+            </div>
+        </Modal>
+    );
+}
+
 export default function Conversacion({ inicial, ancla, filtro, vista, acciones, className = '' }) {
     const [datos, setDatos] = useState(inicial);
     const [respondiendo, setRespondiendo] = useState(null);
@@ -54,6 +96,7 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
     const [arrastrando, setArrastrando] = useState(false);
     const [aviso, setAviso] = useState('');
     const [lejosDelFinal, setLejosDelFinal] = useState(false);
+    const [editandoNota, setEditandoNota] = useState(false);
     const pantallaAncha = useMedia('(min-width: 768px)');
     const zona = useRef(null);
     const compositor = useRef(null);
@@ -250,7 +293,7 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
                     className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-joya-gray hover:bg-humo hover:text-vino"
                     boton={<Icono nombre="mas" className="h-6 w-6" grosor={2.4} />}
                     etiqueta="Opciones del chat"
-                    opciones={[...(pantallaAncha ? [] : opcionesBot), ...acciones({ ...contacto, nombre }, true)]}
+                    opciones={[...(pantallaAncha ? [] : opcionesBot), { texto: contacto.notas ? 'Editar nota del chat' : 'Agregar nota al chat', icono: 'nota', alHacer: () => setEditandoNota(true) }, ...acciones({ ...contacto, nombre }, true)]}
                 />
             </header>
 
@@ -283,13 +326,23 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
             )}
             {pedidos?.length > 0 && (
                 <div className="flex shrink-0 gap-2 overflow-x-auto border-b border-joya-border px-4 py-2 text-xs">
-                    {pedidos.map((p) => (
-                        <Link key={p.id} href={`/admin/whatsapp/pedidos?estado=${p.estado}`} className="shrink-0 rounded-full bg-humo px-2.5 py-1 text-joya-gray hover:text-vino">
-                            #{p.id} · {dinero(p.monto_total)} · {p.estado}
-                            {p.estado === 'pendiente' && !p.id_qr && ' · sin QR'}
-                        </Link>
-                    ))}
+                    {pedidos.map((p) => {
+                        const parcial = p.estado === 'pendiente' && Number(p.monto_pagado) > 0;
+                        return (
+                            <Link key={p.id} href={`/admin/whatsapp/pedidos?q=${p.id}`} className={`shrink-0 rounded-full px-2.5 py-1 hover:text-vino ${parcial ? 'bg-amber-100 text-amber-800' : 'bg-humo text-joya-gray'}`}>
+                                #{p.id} · {dinero(p.monto_total)} · {parcial ? `pago parcial, falta ${dinero(p.monto_total - p.monto_pagado)}` : p.estado}
+                                {p.estado === 'pendiente' && !p.id_qr && ' · sin QR'}
+                            </Link>
+                        );
+                    })}
                 </div>
+            )}
+
+            {contacto.notas && (
+                <button type="button" onClick={() => setEditandoNota(true)} className="flex shrink-0 items-start gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-left text-xs text-amber-900 hover:bg-amber-100/70">
+                    <Icono nombre="nota" className="mt-px h-4 w-4 shrink-0" />
+                    <span className="line-clamp-2 whitespace-pre-line">{contacto.notas}</span>
+                </button>
             )}
 
             <div ref={zona} onScroll={alDesplazar} className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain bg-humo/70 px-3 py-3 sm:px-6">
@@ -355,6 +408,7 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
             )}
 
             {visor && <Visor url={visor} alCerrar={() => setVisor(null)} />}
+            <NotaDelChat contacto={contacto} abierto={editandoNota} alCerrar={() => setEditandoNota(false)} alGuardar={(notas) => setDatos((previos) => ({ ...previos, contacto: { ...previos.contacto, notas } }))} />
         </section>
     );
 }

@@ -431,6 +431,7 @@ Atiendes el WhatsApp de ventas de {$tienda}. Casi todos los que escriben vienen 
 No ves las imágenes: llegan como [Imagen N …] con el texto que el cliente escribió junto a ellas. N es el número que usan las herramientas.
 - Una imagen con "mio" y un precio, o que llega antes del QR, es la captura del producto que quiere.
 - Una imagen que llega después del QR, sin "mio", casi siempre es su comprobante de pago. El sistema la guarda sola en el pedido para que una persona la revise. Tú no la revisas ni opinas sobre ella.
+- Si un pedido tiene pago parcial, el equipo decide si se cobra el resto: no se lo pidas por tu cuenta. Si el cliente pregunta cuánto le falta, díselo con el monto exacto de arriba; si el sistema ya le pidió el resto, ayúdale a completar el pago.
 - Si no está claro qué es, pregúntale con amabilidad.
 
 # Venta del live, paso a paso
@@ -467,7 +468,11 @@ TXT;
                 $items = collect($v->items_live ?? [])->map(fn ($i) => "{$i['cantidad']} × {$i['descripcion']} ({$moneda} {$i['precio']})")->implode(', ');
                 $qr = ! $v->qr ? 'sin QR todavía' : ((float) $v->qr->monto == 0.0 ? 'QR de monto libre enviado' : 'QR enviado');
 
-                return "- Pedido #{$v->id}, {$v->estado}".($v->estado === 'pendiente' ? ' de pago' : '').": {$moneda} ".number_format((float) $v->monto_total, 2)
+                $parcial = $v->estado === 'pendiente' && (float) $v->monto_pagado > 0
+                    ? " (pago parcial: ya pagó {$moneda} ".number_format((float) $v->monto_pagado, 2).", falta {$moneda} ".number_format($v->saldo, 2).')'
+                    : '';
+
+                return "- Pedido #{$v->id}, {$v->estado}".($v->estado === 'pendiente' ? ' de pago' : '').": {$moneda} ".number_format((float) $v->monto_total, 2).$parcial
                     .($items ? ". {$items}" : '')
                     .". {$qr}. Comprobante: ".(filled($v->url_comprobante) ? 'recibido' : 'no')
                     .'. Entrega: '.($v->nombre_entrega && $v->punto_entrega ? "{$v->nombre_entrega}, {$v->punto_entrega}" : 'faltan nombre y punto')
