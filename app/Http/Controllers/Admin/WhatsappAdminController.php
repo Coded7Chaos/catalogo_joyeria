@@ -456,12 +456,12 @@ class WhatsappAdminController extends Controller
         ]);
     }
 
-    /** Printable labels (US Letter, 8 per page) of the orders in the tab or search being viewed. */
+    /** Printable labels (US Letter, 10 per page) of the orders in the tab or search being viewed. */
     public function pedidoEtiquetas(Request $request)
     {
         [$estado, $q] = $this->filtroPedidos($request);
         $pedidos = $this->consultaPedidos($estado, $q)
-            ->with(['detallesVentas.variante.producto', 'contactoWhatsapp'])
+            ->with('contactoWhatsapp')
             ->orderByRaw("CASE WHEN punto_entrega IS NULL OR punto_entrega = '' THEN 1 ELSE 0 END")
             ->orderBy('punto_entrega')->orderBy('id')
             ->limit(400)->get();
@@ -474,7 +474,7 @@ class WhatsappAdminController extends Controller
         $nombre = 'etiquetas-'.str_replace('_', '-', $estado).'-'.now(config('chatbot.zona_horaria'))->format('Y-m-d').'.pdf';
 
         return Pdf::loadView('pdf.etiquetas', [
-            'paginas' => $pedidos->map(fn (Venta $v) => $this->etiqueta($v))->chunk(8),
+            'paginas' => $pedidos->map(fn (Venta $v) => $this->etiqueta($v))->chunk(10),
             'titulo' => $q !== '' ? "Búsqueda «{$q}»" : $titulos[$estado],
             'tienda' => config('app.name'),
             'fecha' => now(config('chatbot.zona_horaria'))->locale('es')->isoFormat('D [de] MMMM YYYY, HH:mm'),
@@ -615,40 +615,21 @@ class WhatsappAdminController extends Controller
     }
 
     /** What goes on a printed label. */
+    /** What goes on a printed label: who, where and how much. Products are left out (they rarely have a name). */
     private function etiqueta(Venta $v): array
     {
-        $lineas = collect($v->items_live ?? [])->map(fn ($i) => [
-            'texto' => ($i['cantidad'] ?? 1).' × '.($i['descripcion'] ?? 'Producto del live'),
-            'monto' => (float) ($i['precio'] ?? 0) * (int) ($i['cantidad'] ?? 1),
-        ])->concat($v->detallesVentas->map(fn ($d) => [
-            'texto' => $d->cantidad.' × '.($d->variante?->producto?->nombre ?? 'Producto'),
-            'monto' => (float) $d->subtotal,
-        ]));
-
-        // Four product lines fit on the label (three with a note); one more if it is the last one.
-        $caben = ! $v->nota_interna ? 4 : (mb_strlen($v->nota_interna) > 70 ? 2 : 3);
-        $caben = $lineas->count() === $caben + 1 ? $caben + 1 : $caben;
+        $wa = $v->contactoWhatsapp?->wa_id;
 
         return [
             'id' => $v->id,
             'nombre' => $v->nombre_entrega ?: $v->contactoWhatsapp?->nombre_visible ?: 'Sin nombre',
             'sin_nombre_entrega' => blank($v->nombre_entrega),
-            'telefono' => $v->contactoWhatsapp ? '+'.$v->contactoWhatsapp->wa_id : null,
+            // Bolivian numbers without the country code (591).
+            'telefono' => $wa ? (str_starts_with($wa, '591') && strlen($wa) > 8 ? substr($wa, 3) : '+'.$wa) : null,
             'punto' => $v->punto_entrega,
-            'lineas' => $lineas->take($caben)->all(),
-            'mas' => max(0, $lineas->count() - $caben),
             'total' => $this->dinero($v->monto_total),
-            'estado' => match (true) {
-                $v->estado === 'cancelado' => 'CANCELADO',
-                $v->estado === 'pendiente' && (float) $v->monto_pagado > 0 => 'PAGO PARCIAL · FALTA '.$this->dinero($v->saldo),
-                $v->estado === 'pendiente' => 'POR COBRAR',
-                $v->entregado_at !== null => 'ENTREGADO',
-                $v->saldo > 0 => 'PAGADO (se aceptó con '.$this->dinero($v->saldo).' menos)',
-                default => 'PAGADO',
-            },
-            'alerta' => $v->estado === 'pendiente',
-            'nota' => $v->nota_interna ? Str::limit($v->nota_interna, 95) : null,
-            'fecha' => $v->created_at?->timezone(config('chatbot.zona_horaria'))->format('d/m/Y'),
+            'falta' => $v->estado === 'pendiente' && $v->saldo > 0 && (float) $v->monto_pagado > 0 ? $this->dinero($v->saldo) : null,
+            'nota' => $v->nota_interna ? Str::limit($v->nota_interna, 90) : null,
         ];
     }
 
