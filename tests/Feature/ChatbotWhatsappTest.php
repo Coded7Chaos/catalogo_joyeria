@@ -18,6 +18,10 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Sleep;
 use App\Jobs\ResponderWhatsapp;
 use App\Models\WhatsappMensaje;
+use App\Services\Chatbot\AvisoVentana;
+use App\Services\Chatbot\ClienteConRespaldo;
+use App\Services\Chatbot\ModeloLocal;
+use Illuminate\Support\Carbon;
 use RuntimeException;
 use Tests\TestCase;
 
@@ -26,6 +30,9 @@ class ChatbotWhatsappTest extends TestCase
     use RefreshDatabase;
 
     private FakeClaude $claude;
+
+    /** Queued answers of the local model (Ollama). */
+    private array $ollama = [];
 
     private Variante $anillo;
 
@@ -49,6 +56,8 @@ class ChatbotWhatsappTest extends TestCase
             'graph.facebook.com/*/media-1' => Http::response(['url' => 'https://lookaside.fbsbx.com/archivo', 'mime_type' => 'image/jpeg']),
             'lookaside.fbsbx.com/*' => Http::response('jpgdata'),
             'graph.facebook.com/*/messages' => fn () => Http::response(['messages' => [['id' => 'wamid.'.uniqid('', true)]]]),
+            // The store's local model (Ollama behind the Cloudflare Tunnel): answers queued in $this->ollama.
+            'ia.test/*' => fn () => array_shift($this->ollama) ?? Http::response(['error' => 'sin respuesta de prueba'], 500),
             '*' => Http::response([], 404),
         ]);
 
@@ -228,7 +237,9 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertSame($admin->id, $venta->verificado_por);
         $this->assertSame(3, $this->anillo->fresh()->stock);
         $this->assertSame('usado', $qr->fresh()->estado);
-        $this->assertStringContainsString("#{$venta->id}", $this->enviosWhatsapp()[0]['text']['body']);
+        $aviso = $this->enviosWhatsapp()[0]['text']['body'];
+        $this->assertStringContainsString("#{$venta->id}", $aviso);
+        $this->assertStringContainsString('¿En qué punto te gustaría recogerlo?', $aviso); // no pickup data yet
 
         // A second click does nothing.
         $this->actingAs($admin)->post("/admin/whatsapp/pedidos/{$venta->id}/verificar")->assertSessionHasErrors('pedido');
@@ -505,17 +516,49 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertEquals(15, (float) Venta::latest('id')->first()->monto_total);
     }
 
-    public function test_prices_out_of_range_are_rejected(): void
+    public function test_an_odd_price_goes_to_a_person_and_no_qr_is_sent(): void
     {
+        QrCobro::create(['monto' => 0, 'url_imagen' => 'qr/libre.png', 'reutilizable' => true]);
         $this->claude->respuestas = [
-            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Producto del live', 'precio' => 0, 'cantidad' => 1]]]),
-            FakeClaude::texto('¿Cuánto te dijeron en el live?'),
+            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Producto del live', 'precio' => 450, 'cantidad' => 1]]]),
+            FakeClaude::texto('¡Gracias caserita! En un momento alguien del equipo te confirma.'),
         ];
 
-        $this->webhook([$this->texto('mio')]);
+        $this->webhook([$this->texto('mio 450')]);
 
         $this->assertDatabaseCount('ventas', 0);
-        $this->assertTrue($this->resultadoHerramienta(1)['error']);
+        $this->assertStringContainsString('revisará este pedido', $this->resultadoHerramienta(1)['datos']['revision']);
+        $contacto = WhatsappContacto::first();
+        $this->assertSame('humano', $contacto->modo);
+        $this->assertStringContainsString('máximo normal de Bs 300', $contacto->motivo_humano);
+        $this->assertNull(collect($this->enviosWhatsapp())->firstWhere('type', 'image'));
+        $this->assertStringContainsString('alguien del equipo', $this->enviosWhatsapp()[0]['text']['body']);
+    }
+
+    public function test_zero_or_unreadable_prices_and_big_quantities_also_go_to_a_person(): void
+    {
+        foreach ([['precio' => 0, 'cantidad' => 1], ['precio' => '-20', 'cantidad' => 1], ['precio' => 'veinte', 'cantidad' => 1], ['precio' => 20, 'cantidad' => 15]] as $i => $caso) {
+            WhatsappContacto::query()->delete();
+            $this->claude->respuestas = [FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Producto del live'] + $caso]]), FakeClaude::texto('Ya te confirman.')];
+
+            $this->webhook([$this->texto('mio', "wamid.caso{$i}")]);
+
+            $this->assertSame('humano', WhatsappContacto::first()->modo, json_encode($caso));
+        }
+        $this->assertDatabaseCount('ventas', 0);
+    }
+
+    public function test_the_payment_message_confirms_the_pickup_data_when_the_customer_gave_it(): void
+    {
+        $venta = $this->pedidoConQr(20, 'whatsapp/comprobante.jpg');
+        $venta->update(['nombre_entrega' => 'Dadiva Gutierrez', 'punto_entrega' => 'Paquetería centro']);
+
+        $this->actingAs($this->admin())->post("/admin/whatsapp/pedidos/{$venta->id}/verificar")->assertSessionHasNoErrors();
+
+        $aviso = $this->enviosWhatsapp()[0]['text']['body'];
+        $this->assertStringStartsWith('¡Ya verificamos tu pago!', $aviso);
+        $this->assertStringContainsString('Entrega: Paquetería centro, a nombre de Dadiva Gutierrez.', $aviso);
+        $this->assertStringNotContainsString('{', $aviso);
     }
 
     public function test_the_image_after_the_qr_is_saved_as_receipt_but_a_live_screenshot_is_not(): void
@@ -623,7 +666,7 @@ class ChatbotWhatsappTest extends TestCase
 
     public function test_paid_orders_show_the_buyer_the_chat_the_screenshot_and_the_receipt(): void
     {
-        $contacto = WhatsappContacto::create(['wa_id' => '59177282320', 'nombre_perfil' => 'Magdiel']);
+        $contacto = WhatsappContacto::create(['wa_id' => '59177282320', 'nombre_perfil' => 'Magdiel', 'ultimo_entrante_at' => now()->subHours(20)]);
         Venta::create(['monto_total' => 20, 'url_comprobante' => 'whatsapp/comprobante.jpg', 'observaciones' => '', 'origen' => 'whatsapp', 'estado' => 'pagado',
             'id_contacto_whatsapp' => $contacto->id, 'nombre_entrega' => 'Dadiva Gutierrez', 'punto_entrega' => 'Paquetería centro',
             'items_live' => [['descripcion' => 'Producto del live, plateado', 'cantidad' => 1, 'precio' => 20, 'imagen' => 'whatsapp/captura.jpg']]]);
@@ -634,6 +677,7 @@ class ChatbotWhatsappTest extends TestCase
             ->where('pedidos.data.0.punto_entrega', 'Paquetería centro')
             ->where('pedidos.data.0.contacto.id', $contacto->id)
             ->where('pedidos.data.0.contacto.wa_id', '59177282320')
+            ->where('pedidos.data.0.contacto.ultimo_entrante_at', $contacto->ultimo_entrante_at?->toIso8601String())
             ->where('pedidos.data.0.total', 20)
             ->where('pedidos.data.0.items.0.imagen', '/storage/whatsapp/captura.jpg')
             ->where('pedidos.data.0.comprobante', '/storage/whatsapp/comprobante.jpg'));
@@ -647,6 +691,264 @@ class ChatbotWhatsappTest extends TestCase
         $qr = QrCobro::firstOrFail();
         $this->assertSame('0.00', $qr->monto);
         $this->assertTrue($qr->reutilizable);
+    }
+
+    // ── Aviso antes de que se cierre la ventana de 24 h ─────────────────
+
+    private function laPaz(string $momento): Carbon
+    {
+        return Carbon::parse($momento, AvisoVentana::ZONA)->utc();
+    }
+
+    private function pedidoPagado(string $ultimoMensaje): Venta
+    {
+        $venta = $this->pedidoConQr(20, 'whatsapp/comprobante.jpg');
+        $venta->update(['estado' => 'pagado', 'nombre_entrega' => 'Dadiva Gutierrez', 'punto_entrega' => 'Paquetería centro']);
+        $venta->contactoWhatsapp->update(['ultimo_entrante_at' => $this->laPaz($ultimoMensaje)]);
+
+        return $venta->fresh();
+    }
+
+    public function test_a_paid_order_not_delivered_gets_a_notice_a_few_hours_before_the_window_closes(): void
+    {
+        $venta = $this->pedidoPagado('2026-12-15 15:00'); // the window closes on the 16th at 15:00
+
+        $this->travelTo($this->laPaz('2026-12-16 10:30'));
+        $this->artisan('chatbot:avisos')->assertSuccessful();
+        $this->assertSame([], $this->enviosWhatsapp()); // too early
+
+        $this->travelTo($this->laPaz('2026-12-16 11:02'));
+        $this->artisan('chatbot:avisos')->assertSuccessful();
+        $this->artisan('chatbot:avisos')->assertSuccessful(); // only once per window
+
+        $envios = $this->enviosWhatsapp();
+        $this->assertCount(1, $envios);
+        $texto = $envios[0]['text']['body'];
+        $this->assertStringContainsString("Tu pedido #{$venta->id} ya está listo", $texto);
+        $this->assertStringContainsString('¿Nos confirmas que lo dejamos en Paquetería centro, a nombre de Dadiva Gutierrez?', $texto);
+        $this->assertSame(1, $venta->fresh()->avisos_ventana);
+        $this->assertSame('bot', WhatsappMensaje::latest('id')->first()->autor);
+
+        // She answers, the window opens again, and a day later she gets a second and last notice.
+        $venta->contactoWhatsapp->update(['ultimo_entrante_at' => $this->laPaz('2026-12-16 12:00')]);
+        $this->travelTo($this->laPaz('2026-12-17 08:10'));
+        $this->artisan('chatbot:avisos');
+        $this->assertCount(2, $this->enviosWhatsapp());
+
+        $venta->contactoWhatsapp->update(['ultimo_entrante_at' => $this->laPaz('2026-12-17 09:00')]);
+        $this->travelTo($this->laPaz('2026-12-18 08:30'));
+        $this->artisan('chatbot:avisos');
+        $this->assertCount(2, $this->enviosWhatsapp());
+    }
+
+    public function test_no_notice_for_delivered_orders_when_it_is_off_or_at_night(): void
+    {
+        $venta = $this->pedidoPagado('2026-12-15 15:00');
+        $this->travelTo($this->laPaz('2026-12-16 12:00'));
+
+        Ajuste::guardar(['chatbot_aviso_ventana' => '0']);
+        $this->artisan('chatbot:avisos');
+        Ajuste::guardar(['chatbot_aviso_ventana' => '1']);
+        $venta->update(['entregado_at' => now()]);
+        $this->artisan('chatbot:avisos');
+        $this->assertSame([], $this->enviosWhatsapp());
+
+        // A window that closes at 1:00 is not announced at night: it goes out at 20:30 the evening before.
+        $venta->update(['entregado_at' => null]);
+        $venta->contactoWhatsapp->update(['ultimo_entrante_at' => $this->laPaz('2026-12-16 01:00')]);
+        $this->travelTo($this->laPaz('2026-12-16 21:40'));
+        $this->artisan('chatbot:avisos');
+        $this->assertSame([], $this->enviosWhatsapp());
+
+        $this->travelTo($this->laPaz('2026-12-16 20:35'));
+        $this->artisan('chatbot:avisos');
+        $this->assertCount(1, $this->enviosWhatsapp());
+    }
+
+    public function test_the_notice_never_goes_out_at_night(): void
+    {
+        $avisos = app(AvisoVentana::class);
+        $hora = fn (string $cierra) => $avisos->momentoAviso($this->laPaz($cierra))->setTimezone(AvisoVentana::ZONA)->format('Y-m-d H:i');
+
+        $this->assertSame('2026-12-16 19:00', $hora('2026-12-16 23:00')); // 4 hours before
+        $this->assertSame('2026-12-15 20:30', $hora('2026-12-16 02:00')); // the evening before
+        $this->assertSame('2026-12-16 08:00', $hora('2026-12-16 11:00')); // in the morning, still in time
+        $this->assertSame('2026-12-15 20:30', $hora('2026-12-16 08:30')); // morning would be too late
+
+        $this->assertFalse($avisos->enHorario($this->laPaz('2026-12-16 21:00')));
+        $this->assertTrue($avisos->enHorario($this->laPaz('2026-12-16 08:00')));
+    }
+
+    public function test_the_notice_asks_for_the_delivery_data_when_missing(): void
+    {
+        $venta = $this->pedidoPagado('2026-12-15 15:00');
+        $venta->update(['nombre_entrega' => null, 'punto_entrega' => null]);
+
+        $this->travelTo($this->laPaz('2026-12-16 11:30'));
+        $this->artisan('chatbot:avisos');
+
+        $this->assertStringContainsString('¿Nos confirmas en qué punto lo quieres recoger y tu nombre y apellido', $this->enviosWhatsapp()[0]['text']['body']);
+    }
+
+    public function test_staff_mark_paid_orders_as_delivered(): void
+    {
+        $venta = $this->pedidoPagado('2026-12-15 15:00');
+        $pendiente = $this->pedidoConQr(30);
+
+        $this->actingAs($this->admin())->get('/admin/whatsapp/pedidos?estado=por_entregar')->assertInertia(fn ($p) => $p
+            ->where('por_entregar', 1)
+            ->has('pedidos.data', 1)
+            ->where('pedidos.data.0.id', $venta->id));
+
+        $this->actingAs($this->admin())->post("/admin/whatsapp/pedidos/{$venta->id}/entregado")->assertSessionHasNoErrors();
+        $this->assertNotNull($venta->fresh()->entregado_at);
+        $this->actingAs($this->admin())->get('/admin/whatsapp/pedidos?estado=por_entregar')->assertInertia(fn ($p) => $p->has('pedidos.data', 0));
+
+        $this->actingAs($this->admin())->post("/admin/whatsapp/pedidos/{$venta->id}/entregado"); // undo
+        $this->assertNull($venta->fresh()->entregado_at);
+
+        $this->actingAs($this->admin())->post("/admin/whatsapp/pedidos/{$pendiente->id}/entregado")->assertSessionHasErrors('pedido');
+    }
+
+    // ── Modelo local de respaldo (Ollama) ───────────────────────────────
+
+    private function usarModeloLocal(string $proveedor = 'local', string $respaldo = '1'): void
+    {
+        config(['chatbot.local.url' => 'https://ia.test', 'chatbot.local.cf_access_id' => 'id.access', 'chatbot.local.cf_access_secret' => 'secreto-access']);
+        Ajuste::guardar(['chatbot_proveedor' => $proveedor, 'chatbot_respaldo' => $respaldo, 'chatbot_local_modelo' => 'gemma4:e4b']);
+        $this->app->instance(ClienteClaude::class, new ClienteConRespaldo($this->claude, app(ModeloLocal::class)));
+    }
+
+    private static function ollama(string $texto = '', array $herramientas = []): \GuzzleHttp\Promise\PromiseInterface
+    {
+        return Http::response([
+            'model' => 'gemma4:e4b',
+            'message' => ['role' => 'assistant', 'content' => $texto]
+                + ($herramientas ? ['tool_calls' => array_map(fn ($h) => ['function' => ['name' => $h[0], 'arguments' => $h[1]]], $herramientas)] : []),
+            'done' => true,
+            'prompt_eval_count' => 900,
+            'eval_count' => 40,
+        ]);
+    }
+
+    private function pedidosAlModeloLocal(): array
+    {
+        return collect(Http::recorded(fn ($r) => str_contains($r->url(), 'ia.test/api/chat')))->map(fn ($par) => $par[0])->values()->all();
+    }
+
+    public function test_the_local_model_takes_the_order_with_the_same_tools(): void
+    {
+        $this->usarModeloLocal();
+        QrCobro::create(['monto' => 20, 'url_imagen' => 'qr/20.png', 'reutilizable' => true]);
+        $this->ollama = [
+            self::ollama('', [['registrar_pedido', ['productos' => [['descripcion' => 'Producto del live', 'precio' => 20, 'cantidad' => 1]]]]]),
+            self::ollama("<think>registrado</think>Buenas noches caserita, te adjunto el QR para el pago de tu producto."),
+        ];
+
+        $this->webhook([$this->texto('mio 20')]);
+
+        $this->assertCount(0, $this->claude->llamadas);
+        $this->assertEquals(20, (float) Venta::firstOrFail()->monto_total);
+        [$imagenQr, $texto] = $this->enviosWhatsapp();
+        $this->assertStringEndsWith('/storage/qr/20.png', $imagenQr['image']['link']);
+        $this->assertSame('Buenas noches caserita, te adjunto el QR para el pago de tu producto.', $texto['text']['body']);
+
+        [$primero, $segundo] = $this->pedidosAlModeloLocal();
+        $this->assertSame('id.access', $primero->header('CF-Access-Client-Id')[0]);
+        $this->assertSame('secreto-access', $primero->header('CF-Access-Client-Secret')[0]);
+        $this->assertSame('gemma4:e4b', $primero['model']);
+        $this->assertFalse($primero['stream']);
+        $this->assertFalse($primero['think']);
+        $this->assertSame('system', $primero['messages'][0]['role']);
+        $this->assertStringContainsString('mio', $primero['messages'][0]['content']);
+        $this->assertSame(['role' => 'user', 'content' => 'mio 20'], $primero['messages'][1]);
+        $this->assertSame(['registrar_pedido', 'guardar_datos_entrega', 'pasar_a_persona'], array_column(array_column($primero['tools'], 'function'), 'name'));
+        $this->assertSame('object', $primero['tools'][0]['function']['parameters']['type']);
+
+        // The second request carries the tool call and its result, in Ollama's format.
+        $segundo = json_decode($segundo->body(), true);
+        $this->assertSame('registrar_pedido', $segundo['messages'][2]['tool_calls'][0]['function']['name']);
+        $this->assertSame(20, $segundo['messages'][2]['tool_calls'][0]['function']['arguments']['productos'][0]['precio']);
+        $this->assertSame('tool', $segundo['messages'][3]['role']);
+        $this->assertSame('registrar_pedido', $segundo['messages'][3]['tool_name']);
+        $this->assertStringContainsString('QR de pago por Bs 20.00', $segundo['messages'][3]['content']);
+
+        $this->assertDatabaseHas('chatbot_uso_diario', ['llamadas_local' => 2, 'llamadas' => 0, 'respuestas' => 1]);
+    }
+
+    public function test_when_claude_fails_the_local_model_answers(): void
+    {
+        $this->usarModeloLocal('claude');
+        $this->claude->error = new RuntimeException('Anthropic no responde');
+        $this->ollama = [self::ollama('¡Hola caserita! ¿Qué producto te gustó?')];
+
+        $this->webhook([$this->texto('hola')]);
+
+        $this->assertCount(1, $this->claude->llamadas);
+        $this->assertSame('¡Hola caserita! ¿Qué producto te gustó?', $this->enviosWhatsapp()[0]['text']['body']);
+        $this->assertSame('bot', WhatsappContacto::first()->modo);
+    }
+
+    public function test_when_the_computer_is_off_claude_answers(): void
+    {
+        $this->usarModeloLocal('local');
+        $this->ollama = [Http::response('Bad gateway', 530)];
+        $this->claude->respuestas = [FakeClaude::texto('Hola caserita')];
+
+        $this->webhook([$this->texto('hola')]);
+
+        $this->assertCount(1, $this->claude->llamadas);
+        $this->assertSame('Hola caserita', $this->enviosWhatsapp()[0]['text']['body']);
+    }
+
+    public function test_without_backup_a_failure_goes_to_a_person(): void
+    {
+        $this->usarModeloLocal('local', '0');
+        $this->ollama = [Http::response('Bad gateway', 530)];
+
+        $this->webhook([$this->texto('hola')]);
+
+        $this->assertCount(0, $this->claude->llamadas);
+        $this->assertSame('humano', WhatsappContacto::first()->modo);
+        $this->assertSame([], $this->enviosWhatsapp());
+    }
+
+    public function test_a_backup_that_was_never_set_up_is_not_called(): void
+    {
+        $this->app->instance(ClienteClaude::class, new ClienteConRespaldo($this->claude, app(ModeloLocal::class)));
+        $this->claude->error = new RuntimeException('Anthropic no responde');
+
+        $this->webhook([$this->texto('hola')]);
+
+        $this->assertSame([], $this->pedidosAlModeloLocal());
+        $this->assertSame('humano', WhatsappContacto::first()->modo);
+    }
+
+    public function test_staff_switch_the_model_from_the_panel_and_test_the_connection(): void
+    {
+        $this->usarModeloLocal('claude');
+        $admin = $this->admin();
+
+        $this->actingAs($admin)->post('/admin/whatsapp/proveedor', ['proveedor' => 'local'])->assertSessionHas('status');
+        $this->assertSame('local', ClienteConRespaldo::proveedor());
+        $this->actingAs($admin)->get('/admin/whatsapp')->assertInertia(fn ($p) => $p
+            ->where('configuracion.proveedor', 'local')
+            ->where('configuracion.local_modelo', 'gemma4:e4b')
+            ->where('configuracion.local_protegido', true));
+
+        // Connected, with the model installed.
+        $this->ollama = [Http::response(['models' => [['name' => 'gemma4:e4b']]]), self::ollama('listo')];
+        $this->actingAs($admin)->post('/admin/whatsapp/modelo-local/probar')->assertSessionHas('status', fn ($s) => str_contains($s, 'Conectado con gemma4:e4b'));
+
+        // The computer does not have that model.
+        $this->ollama = [Http::response(['models' => [['name' => 'gemma4:e2b']]])];
+        $this->actingAs($admin)->post('/admin/whatsapp/modelo-local/probar')->assertSessionHasErrors(['modelo_local' => 'La computadora responde, pero no tiene el modelo gemma4:e4b. Tiene: gemma4:e2b. Descárgalo con: ollama pull gemma4:e4b']);
+
+        // Cloudflare Access sends a login page instead.
+        $this->ollama = [Http::response('', 302, ['Location' => 'https://equipo.cloudflareaccess.com/login'])];
+        $this->actingAs($admin)->post('/admin/whatsapp/modelo-local/probar')->assertSessionHasErrors(['modelo_local' => 'Cloudflare Access no dejó pasar al servidor: revisa CHATBOT_LOCAL_CF_ID y CHATBOT_LOCAL_CF_SECRET.']);
+
+        $this->actingAs($admin)->post('/admin/whatsapp/proveedor', ['proveedor' => 'otro'])->assertSessionHasErrors('proveedor');
     }
 }
 

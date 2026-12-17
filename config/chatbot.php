@@ -27,10 +27,31 @@ return [
         'max_caracteres_mensaje' => (int) env('CHATBOT_MAX_CARACTERES', 800),
     ],
 
-    // Sales from the TikTok lives: limits for what a customer can write as a price ("mio 20").
+    // Backup model on a computer of the store: Ollama behind a Cloudflare Tunnel protected by
+    // Cloudflare Access (see docs/MODELO_LOCAL.md). Which model answers is chosen in the panel.
+    'local' => [
+        'url' => env('CHATBOT_LOCAL_URL'),                    // e.g. https://ia.tudominio.com
+        'cf_access_id' => env('CHATBOT_LOCAL_CF_ID'),         // Cloudflare Access service token
+        'cf_access_secret' => env('CHATBOT_LOCAL_CF_SECRET'),
+        // Without a graphics card the computer is slow: one answer can take a minute or more.
+        'timeout' => (int) env('CHATBOT_LOCAL_TIMEOUT', 180),
+        'contexto' => (int) env('CHATBOT_LOCAL_CONTEXTO', 8192),
+        'max_tokens' => (int) env('CHATBOT_LOCAL_MAX_TOKENS', 700),
+    ],
+
+    // Notice to customers with a paid order not delivered yet, before the 24-hour WhatsApp window closes
+    // (see App\Services\Chatbot\AvisoVentana). Hours are La Paz time; no messages outside them.
+    'aviso_ventana' => [
+        'horas_antes' => (int) env('CHATBOT_AVISO_HORAS_ANTES', 4),
+        'maximo' => (int) env('CHATBOT_AVISO_MAXIMO', 2), // notices per order at most
+        'desde' => 8,
+        'hasta' => 21,
+    ],
+
+    // Sales from the TikTok lives: more units than this of one product go to a person to check.
+    // (The usual top price is set in the panel: Información del bot > Control del bot.)
     'live' => [
-        'precio_maximo' => (float) env('CHATBOT_PRECIO_MAXIMO', 3000),
-        'cantidad_maxima' => (int) env('CHATBOT_CANTIDAD_MAXIMA', 20),
+        'cantidad_maxima' => (int) env('CHATBOT_CANTIDAD_MAXIMA', 10),
     ],
 
     // The bot answers a waiting chat only if the customer's last message is newer than this.

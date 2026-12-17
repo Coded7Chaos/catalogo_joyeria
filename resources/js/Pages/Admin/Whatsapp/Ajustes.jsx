@@ -1,4 +1,4 @@
-import { useForm } from '@inertiajs/react';
+import { router, useForm, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 import WhatsappLayout, { boton, input, tarjeta } from '@/Components/Admin/Whatsapp';
 
@@ -49,7 +49,58 @@ function Interruptor({ form, clave, etiqueta, ayuda }) {
     );
 }
 
-function ControlDelBot({ form, zona }) {
+function ModeloQueResponde({ form, configuracion }) {
+    const { errors } = usePage().props;
+    const [probando, setProbando] = useState(false);
+    const probar = () =>
+        router.post('/admin/whatsapp/modelo-local/probar', {}, { preserveScroll: true, onStart: () => setProbando(true), onFinish: () => setProbando(false) });
+    const opciones = [
+        { clave: 'claude', titulo: 'Claude', detalle: `${configuracion.modelo}, por la API de Anthropic. El más capaz; cuesta centavos por mensaje.` },
+        { clave: 'local', titulo: 'Modelo local', detalle: `${form.data.chatbot_local_modelo || 'gemma4:e4b'} en tu computadora, por el túnel de Cloudflare. Gratis, más lento y menos capaz.` },
+    ];
+
+    return (
+        <div className="space-y-3 rounded-lg border border-joya-border bg-white p-4">
+            <div className="text-sm font-medium text-joya-black">Modelo que responde</div>
+            <div className="grid gap-2 sm:grid-cols-2">
+                {opciones.map((o) => (
+                    <label
+                        key={o.clave}
+                        className={`cursor-pointer rounded-lg border p-3 ${form.data.chatbot_proveedor === o.clave ? 'border-vino bg-vino/5' : 'border-joya-border'}`}
+                    >
+                        <span className="flex items-center gap-2 text-sm font-medium text-tinta">
+                            <input type="radio" className="accent-vino" checked={form.data.chatbot_proveedor === o.clave} onChange={() => form.setData('chatbot_proveedor', o.clave)} />
+                            {o.titulo}
+                        </span>
+                        <span className="mt-1 block text-[11px] text-joya-gray">{o.detalle}</span>
+                    </label>
+                ))}
+            </div>
+            <Interruptor
+                form={form}
+                clave="chatbot_respaldo"
+                etiqueta="Si el modelo elegido falla, que responda el otro"
+                ayuda="Por ejemplo, si la API de Claude no funciona o tu computadora está apagada. Si los dos fallan, el chat pasa a una persona."
+            />
+            <Campo
+                form={form}
+                clave="chatbot_local_modelo"
+                etiqueta="Modelo local (nombre en Ollama)"
+                tipo="text"
+                ayuda="gemma4:e4b para 16 GB de RAM; gemma4:e2b si la computadora tiene 12 GB o va muy lenta. Guarda antes de probar."
+            />
+            <div className="flex flex-wrap items-center gap-3">
+                <button type="button" onClick={probar} disabled={probando || !configuracion.local_url} className="rounded-full border border-joya-border px-4 py-2 text-sm text-tinta hover:border-vino hover:text-vino disabled:opacity-50">
+                    {probando ? 'Probando… (puede tardar un minuto)' : 'Probar modelo local'}
+                </button>
+                {!configuracion.local_url && <span className="text-[11px] text-joya-gray">Falta CHATBOT_LOCAL_URL en el .env: sigue la guía de docs/MODELO_LOCAL.md.</span>}
+            </div>
+            {errors.modelo_local && <p className="text-xs text-red-600">{errors.modelo_local}</p>}
+        </div>
+    );
+}
+
+function ControlDelBot({ form, zona, configuracion }) {
     const dias = (form.data.chatbot_horario_dias || '').split(',').filter(Boolean);
     const cambiarDia = (d) => {
         const nuevos = dias.includes(d) ? dias.filter((x) => x !== d) : [...dias, d];
@@ -60,9 +111,10 @@ function ControlDelBot({ form, zona }) {
         <div className="space-y-4 rounded-xl border border-joya-border bg-humo/50 p-5">
             <div>
                 <h2 className="text-lg font-medium text-tinta">Control del bot</h2>
-                <p className="mt-0.5 text-xs text-joya-gray">Cuándo y cuánto puede responder Claude. Los mensajes siempre se guardan, aunque el bot no responda.</p>
+                <p className="mt-0.5 text-xs text-joya-gray">Qué modelo responde, cuándo y cuánto. Los mensajes siempre se guardan, aunque el bot no responda.</p>
             </div>
-            <Interruptor form={form} clave="chatbot_respuestas_activas" etiqueta="Respuestas del bot encendidas" ayuda="Apagado: Claude no responde ningún chat (no se gasta nada)." />
+            <ModeloQueResponde form={form} configuracion={configuracion} />
+            <Interruptor form={form} clave="chatbot_respuestas_activas" etiqueta="Respuestas del bot encendidas" ayuda="Apagado: el bot no responde ningún chat (no se gasta nada)." />
             <Interruptor
                 form={form}
                 clave="chatbot_requiere_aprobacion"
@@ -109,6 +161,13 @@ function ControlDelBot({ form, zona }) {
                 tipo="number"
                 ayuda="El bot espera a que el cliente termine de escribir, contando desde su último mensaje, y responde todo junto. Entre 15 y 40 se siente natural."
             />
+            <Campo
+                form={form}
+                clave="chatbot_precio_maximo" paso="1"
+                etiqueta="Precio máximo normal por producto (Bs)"
+                tipo="number"
+                ayuda="Si la clienta escribe un precio más alto, 0 o que no se entiende, el bot no envía el QR y pasa el chat a una persona para revisarlo. 0 = sin máximo."
+            />
             <div className="grid gap-4 sm:grid-cols-2">
                 <Campo form={form} clave="chatbot_max_respuestas_chat_dia" paso="1" etiqueta="Máximo de respuestas por chat al día" tipo="number" ayuda="Al llegar, el chat pasa a una persona. 0 = sin límite." />
                 <Campo form={form} clave="chatbot_max_respuestas_dia" paso="1" etiqueta="Máximo de respuestas al día (todos los chats)" tipo="number" ayuda="Al llegar, el bot deja de responder hasta mañana. 0 = sin límite." />
@@ -127,7 +186,8 @@ function Consumo({ uso }) {
             <div className="text-[11px] uppercase tracking-wider text-joya-gray">{titulo}</div>
             <div className="mt-0.5 text-lg font-medium text-tinta">{d.costo === null ? '—' : `US$ ${Number(d.costo).toFixed(d.costo < 1 ? 4 : 2)}`}</div>
             <div className="text-[11px] text-joya-gray">
-                {numero(d.respuestas)} respuestas · {numero(d.llamadas)} llamadas
+                {numero(d.respuestas)} respuestas · {numero(d.llamadas)} llamadas a Claude
+                {d.llamadas_local > 0 && <> · {numero(d.llamadas_local)} al modelo local (gratis)</>}
             </div>
             <div className="text-[11px] text-joya-gray">
                 {numero(d.tokens_entrada)} tokens de entrada · {numero(d.tokens_salida)} de salida · {numero(d.tokens_cache_lectura)} leídos del caché
@@ -163,7 +223,7 @@ export default function Ajustes({ ajustes, uso, zona, webhook, configuracion, mo
                     }}
                     className={`${tarjeta} space-y-5 p-6`}
                 >
-                    <ControlDelBot form={form} zona={zona} />
+                    <ControlDelBot form={form} zona={zona} configuracion={configuracion} />
                     <h2 className="pt-2 text-lg font-medium text-tinta">Información de la tienda</h2>
                     <Campo form={form} clave="chatbot_nombre_tienda" etiqueta="Nombre de la tienda" filas={1} />
                     <Campo form={form} clave="chatbot_presentacion" etiqueta="Sobre la tienda" ayuda="Qué venden, de qué materiales, qué los hace distintos." />
@@ -191,7 +251,24 @@ export default function Ajustes({ ajustes, uso, zona, webhook, configuracion, mo
                         ayuda="El bot lo envía después del QR y lo adapta: saludo según la hora, monto y productos."
                     />
                     <Campo form={form} clave="chatbot_mensaje_traspaso" etiqueta="Qué decir al pasar el chat a una persona" filas={2} ayuda="Opcional. Ejemplo: Te paso con Mila, ella te escribe en unos minutos." />
-                    <Campo form={form} clave="chatbot_mensaje_pago_confirmado" etiqueta="Mensaje cuando verificas un pago" filas={2} ayuda="{pedido} se cambia por el número del pedido. Se envía al presionar Pago verificado." />
+                    <div className="space-y-3 rounded-xl border border-joya-border p-4">
+                        <Interruptor
+                            form={form}
+                            clave="chatbot_aviso_ventana"
+                            etiqueta="Avisar antes de que se cierre la ventana de 24 horas"
+                            ayuda="WhatsApp solo deja escribirle a un cliente hasta 24 horas después de su último mensaje. Si un pedido pagado todavía no se marcó como entregado, unas 4 horas antes de que se cierre le enviamos este mensaje (entre 8:00 y 21:00, como máximo 2 veces por pedido). Cuando responde, tenemos 24 horas más. Es gratis."
+                        />
+                        {form.data.chatbot_aviso_ventana === '1' && (
+                            <Campo
+                                form={form}
+                                clave="chatbot_mensaje_aviso_ventana"
+                                etiqueta="Mensaje del aviso"
+                                filas={3}
+                                ayuda="Termínalo con una pregunta, para que el cliente responda. {pedido} = número del pedido. {confirmacion} = le pide confirmar su punto de entrega y su nombre, o se los pregunta si todavía no los dio. También: {nombre} y {punto}."
+                            />
+                        )}
+                    </div>
+                    <Campo form={form} clave="chatbot_mensaje_pago_confirmado" etiqueta="Mensaje cuando verificas un pago" filas={3} ayuda="Se envía al presionar Pago verificado. {pedido} = número del pedido. {entrega} = si la clienta ya dio su punto de entrega y su nombre, se los confirma; si no, le pregunta dónde quiere recogerlo y su nombre y apellido. También: {nombre} y {punto}." />
                     <button disabled={form.processing} className={boton}>
                         Guardar
                     </button>
@@ -229,6 +306,8 @@ export default function Ajustes({ ajustes, uso, zona, webhook, configuracion, mo
                             <Estado nombre="WHATSAPP_APP_SECRET" ok={configuracion.whatsapp_app_secret} />
                             <Estado nombre="ANTHROPIC_API_KEY" ok={configuracion.anthropic_api_key} />
                             <Estado nombre="Cron (cada minuto)" ok={configuracion.cron} />
+                            <Estado nombre="CHATBOT_LOCAL_URL (opcional)" ok={configuracion.local_url} />
+                            {configuracion.local_url && <Estado nombre="CHATBOT_LOCAL_CF_ID / SECRET" ok={configuracion.local_protegido} />}
                         </ul>
                         {!configuracion.cron && (
                             <div className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
@@ -237,7 +316,7 @@ export default function Ajustes({ ajustes, uso, zona, webhook, configuracion, mo
                             </div>
                         )}
                         <p className="mt-3 text-xs text-joya-gray">
-                            Modelo: <code>{configuracion.modelo}</code>. Asistente {configuracion.activo ? 'encendido' : 'apagado'} (CHATBOT_ACTIVO).
+                            Responde: <code>{configuracion.proveedor === 'local' ? `${configuracion.local_modelo} (modelo local)` : configuracion.modelo}</code>{configuracion.respaldo && ', con el otro de respaldo'}. Asistente {configuracion.activo ? 'encendido' : 'apagado'} (CHATBOT_ACTIVO).
                         </p>
                     </div>
                 </aside>

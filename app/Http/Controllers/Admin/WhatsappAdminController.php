@@ -9,6 +9,8 @@ use App\Models\QrCobro;
 use App\Models\Venta;
 use App\Models\WhatsappContacto;
 use App\Services\Chatbot\Ajustes;
+use App\Services\Chatbot\ClienteConRespaldo;
+use App\Services\Chatbot\ModeloLocal;
 use App\Services\Chatbot\Control;
 use App\Services\Chatbot\Mensajeria;
 use App\Services\Chatbot\Pedidos;
@@ -136,6 +138,25 @@ class WhatsappAdminController extends Controller
         return back()->with('status', $datos['activo'] ? 'Respuestas del bot encendidas.' : 'Respuestas del bot apagadas: los mensajes se guardan y nadie responde solo.');
     }
 
+    /** Quick switch between Claude and the store's local model, from the chat page. */
+    public function proveedor(Request $request)
+    {
+        $datos = $request->validate(['proveedor' => 'required|in:claude,local']);
+        Ajuste::guardar(['chatbot_proveedor' => $datos['proveedor']]);
+
+        return back()->with('status', $datos['proveedor'] === 'local'
+            ? 'Ahora responde el modelo local ('.app(ModeloLocal::class)->modelo().').'
+            : 'Ahora responde Claude.');
+    }
+
+    /** Checks from the panel that the local model answers through the tunnel. */
+    public function probarModeloLocal(ModeloLocal $local)
+    {
+        $prueba = $local->probar();
+
+        return $prueba['ok'] ? back()->with('status', $prueba['mensaje']) : back()->withErrors(['modelo_local' => $prueba['mensaje']]);
+    }
+
     private function responderAhora(WhatsappContacto $contacto, string $prefijo)
     {
         $motivo = $this->control->motivoParaNoResponder($contacto->fresh(), true);
@@ -216,13 +237,15 @@ class WhatsappAdminController extends Controller
         return Inertia::render('Admin/Whatsapp/Pedidos', [
             'pedidos' => Venta::query()
                 ->where('origen', 'whatsapp')
-                ->when($estado !== 'todos', fn ($q) => $q->where('estado', $estado))
+                ->when($estado === 'por_entregar', fn ($q) => $q->where('estado', 'pagado')->whereNull('entregado_at'))
+                ->when(! in_array($estado, ['todos', 'por_entregar'], true), fn ($q) => $q->where('estado', $estado))
                 ->with(['detallesVentas.variante.producto', 'qr', 'contactoWhatsapp', 'verificador:id,nombre'])
                 ->latest('id')
                 ->paginate(20)->withQueryString()
                 ->through(fn (Venta $v) => $this->fichaPedido($v)),
             'estado' => $estado,
             'conteo' => Venta::where('origen', 'whatsapp')->where('estado', 'pendiente')->count(),
+            'por_entregar' => Venta::where('origen', 'whatsapp')->where('estado', 'pagado')->whereNull('entregado_at')->count(),
         ]);
     }
 
@@ -246,6 +269,19 @@ class WhatsappAdminController extends Controller
         }
 
         return back()->with('status', "Pedido #{$id} cancelado.");
+    }
+
+    /** Marks a paid order as delivered, or undoes it. Delivered orders get no more 24-hour notices. */
+    public function pedidoEntregado(int $id)
+    {
+        $venta = Venta::findOrFail($id);
+        if ($venta->estado !== 'pagado') {
+            return back()->withErrors(['pedido' => 'Solo un pedido pagado se puede marcar como entregado.']);
+        }
+
+        $venta->update(['entregado_at' => $venta->entregado_at ? null : now()]);
+
+        return back()->with('status', $venta->entregado_at ? "Pedido #{$id} entregado." : "El pedido #{$id} vuelve a estar por entregar.");
     }
 
     /** Sends a QR for this order: an existing one, or a new image uploaded for its exact total. */
@@ -356,6 +392,11 @@ class WhatsappAdminController extends Controller
         $reglas['chatbot_max_respuestas_dia'] = 'nullable|integer|min:0|max:100000';
         $reglas['chatbot_aprobar_live'] = 'nullable|in:0,1';
         $reglas['chatbot_espera_segundos'] = 'nullable|integer|min:0|max:120';
+        $reglas['chatbot_precio_maximo'] = 'nullable|numeric|min:0|max:100000';
+        $reglas['chatbot_aviso_ventana'] = 'nullable|in:0,1';
+        $reglas['chatbot_proveedor'] = 'nullable|in:claude,local';
+        $reglas['chatbot_respaldo'] = 'nullable|in:0,1';
+        $reglas['chatbot_local_modelo'] = ['nullable', 'max:100', 'regex:/^[\w.\-:\/]+$/'];
 
         $datos = $request->validate($reglas);
         Ajuste::guardar(collect($datos)->map(fn ($v) => (string) ($v ?? ''))->all());
@@ -389,6 +430,7 @@ class WhatsappAdminController extends Controller
                 'no_leidos' => $c->no_leidos,
                 'pedidos_pendientes' => $c->pedidos_pendientes,
                 'ultimo_texto' => Str::limit((string) $c->ultimo_texto, 70),
+                'ultimo_entrante_at' => $c->ultimo_entrante_at?->toIso8601String(),
                 'ultimo_mensaje_at' => $c->ultimo_mensaje_at?->toIso8601String(),
             ])->all();
     }
@@ -433,6 +475,7 @@ class WhatsappAdminController extends Controller
                 'id' => $v->contactoWhatsapp->id,
                 'nombre' => $v->contactoWhatsapp->nombre_visible,
                 'wa_id' => $v->contactoWhatsapp->wa_id,
+                'ultimo_entrante_at' => $v->contactoWhatsapp->ultimo_entrante_at?->toIso8601String(),
             ] : null,
             'qr' => $v->qr ? ['id' => $v->qr->id, 'url' => $v->qr->url_publica, 'monto' => (float) $v->qr->monto] : null,
             'qrs_disponibles' => QrCobro::where('estado', 'disponible')->whereIn('monto', [$v->monto_total, 0])->orderByDesc('monto')
@@ -447,6 +490,8 @@ class WhatsappAdminController extends Controller
             ])->all(),
             'verificado_por' => $v->verificador?->nombre,
             'verificado_at' => $v->verificado_at?->toIso8601String(),
+            'entregado_at' => $v->entregado_at?->toIso8601String(),
+            'aviso_ventana_at' => $v->aviso_ventana_at?->toIso8601String(),
             'productos' => $v->detallesVentas->map(fn ($d) => [
                 'nombre' => $d->variante?->producto?->nombre ?? 'Variante '.$d->id_variante,
                 'sku' => $d->variante?->sku,
@@ -486,6 +531,11 @@ class WhatsappAdminController extends Controller
             'cron' => $this->control->cronFunciona(),
             'comando_cron' => 'cd "'.base_path().'" && php artisan schedule:run',
             'modelo' => config('chatbot.claude.modelo'),
+            'proveedor' => ClienteConRespaldo::proveedor(),
+            'respaldo' => Ajustes::get('chatbot_respaldo') === '1',
+            'local_url' => filled(config('chatbot.local.url')),
+            'local_protegido' => app(ModeloLocal::class)->protegido(),
+            'local_modelo' => app(ModeloLocal::class)->modelo(),
         ];
     }
 }

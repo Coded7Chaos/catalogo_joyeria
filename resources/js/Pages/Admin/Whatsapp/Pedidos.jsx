@@ -1,9 +1,10 @@
 import { Link, router } from '@inertiajs/react';
 import { useState } from 'react';
-import WhatsappLayout, { boton, botonSuave, dinero, fecha, tarjeta } from '@/Components/Admin/Whatsapp';
+import WhatsappLayout, { boton, botonSuave, dinero, fecha, tarjeta, Ventana } from '@/Components/Admin/Whatsapp';
 
 const filtros = [
     { key: 'pendiente', label: 'Por cobrar' },
+    { key: 'por_entregar', label: 'Por entregar' },
     { key: 'pagado', label: 'Pagados' },
     { key: 'cancelado', label: 'Cancelados' },
     { key: 'todos', label: 'Todos' },
@@ -75,6 +76,11 @@ function Pedido({ p }) {
                     <dt className="text-[11px] uppercase tracking-wider text-joya-gray">Contacto</dt>
                     <dd className="text-tinta">{p.contacto ? `+${p.contacto.wa_id}` : '—'}</dd>
                     {p.contacto && p.contacto.nombre !== p.comprador && <dd className="text-xs text-joya-gray">En WhatsApp: {p.contacto.nombre}</dd>}
+                    {p.contacto && p.estado !== 'cancelado' && !p.entregado_at && (
+                        <dd className="mt-1">
+                            <Ventana desde={p.contacto.ultimo_entrante_at} compacto />
+                        </dd>
+                    )}
                 </div>
                 <div>
                     <dt className="text-[11px] uppercase tracking-wider text-joya-gray">Punto de entrega</dt>
@@ -142,6 +148,32 @@ function Pedido({ p }) {
                 </div>
             </div>
 
+            {p.estado === 'pagado' && (
+                <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-joya-border pt-4">
+                    {p.entregado_at ? (
+                        <>
+                            <span className="rounded-full bg-emerald-50 px-3 py-1 text-sm text-emerald-700">✓ Entregado · {fecha(p.entregado_at)}</span>
+                            <button
+                                onClick={() => router.post(`/admin/whatsapp/pedidos/${p.id}/entregado`, {}, { preserveScroll: true })}
+                                className="text-xs text-joya-gray underline hover:text-vino"
+                            >
+                                Deshacer
+                            </button>
+                        </>
+                    ) : (
+                        <>
+                            <button onClick={() => router.post(`/admin/whatsapp/pedidos/${p.id}/entregado`, {}, { preserveScroll: true })} className={boton}>
+                                Marcar como entregado
+                            </button>
+                            <span className="text-xs text-joya-gray">
+                                {p.aviso_ventana_at && <>Aviso de 24 h enviado · {fecha(p.aviso_ventana_at)}. </>}
+                                Hasta que lo marques, si la ventana de 24 h está por cerrarse le escribimos para que nos responda.
+                            </span>
+                        </>
+                    )}
+                </div>
+            )}
+
             {p.estado === 'pendiente' && (
                 <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-joya-border pt-4">
                     {confirmar ? (
@@ -173,7 +205,7 @@ function Pedido({ p }) {
     );
 }
 
-export default function Pedidos({ pedidos, estado, conteo }) {
+export default function Pedidos({ pedidos, estado, conteo, por_entregar: porEntregar }) {
     return (
         <WhatsappLayout
             activa="pedidos"
@@ -189,6 +221,7 @@ export default function Pedidos({ pedidos, estado, conteo }) {
                     >
                         {f.label}
                         {f.key === 'pendiente' && conteo > 0 && ` (${conteo})`}
+                        {f.key === 'por_entregar' && porEntregar > 0 && ` (${porEntregar})`}
                     </Link>
                 ))}
             </div>

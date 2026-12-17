@@ -1,4 +1,5 @@
 import { Link, usePage } from '@inertiajs/react';
+import { useEffect, useState } from 'react';
 import AdminLayout from '@/Pages/Admin/AdminLayout';
 
 export const input = 'w-full border border-joya-border rounded-lg px-4 py-2.5 text-sm focus:border-vino focus:ring-1 focus:ring-vino/25';
@@ -25,6 +26,47 @@ export function fecha(iso, conHora = true) {
     const mismoDia = d.toDateString() === hoy.toDateString();
     if (mismoDia && conHora) return d.toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' });
     return d.toLocaleString('es-BO', conHora ? { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+const HORA = 3600 * 1000;
+
+/**
+ * WhatsApp only lets the store write freely for 24 hours after the customer's last message.
+ * Shows how long is left. With `soloSiQuedaPoco`, it shows only in the last 6 hours (for lists).
+ */
+export function Ventana({ desde, compacto = false, soloSiQuedaPoco = false }) {
+    const [ahora, setAhora] = useState(() => Date.now());
+    useEffect(() => {
+        const timer = setInterval(() => setAhora(Date.now()), 30000);
+        return () => clearInterval(timer);
+    }, []);
+
+    if (!desde) return null;
+    const cierra = new Date(desde).getTime() + 24 * HORA;
+    const resta = cierra - ahora;
+    if (soloSiQuedaPoco && (resta <= 0 || resta > 6 * HORA)) return null;
+
+    const base = 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px]';
+    const hasta = new Date(cierra).toLocaleString('es-BO', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+    if (resta <= 0) {
+        return (
+            <span className={`${base} bg-gray-100 text-gray-600`} title="WhatsApp no deja escribirle hasta que el cliente vuelva a escribir.">
+                Ventana de 24 h cerrada
+            </span>
+        );
+    }
+
+    const h = Math.floor(resta / HORA);
+    const m = Math.floor((resta % HORA) / 60000);
+    const color = resta < HORA ? 'bg-red-100 text-red-700' : resta < 4 * HORA ? 'bg-amber-100 text-amber-800' : 'bg-emerald-50 text-emerald-700';
+    const tiempo = h > 0 ? `${h} h ${m} min` : `${m} min`;
+
+    return (
+        <span className={`${base} ${color}`} title={`Puedes escribirle hasta el ${hasta}. Cada mensaje del cliente reinicia las 24 horas.`}>
+            ⏱ {compacto ? tiempo : `Puedes escribirle ${tiempo} más`}
+        </span>
+    );
 }
 
 export default function WhatsappLayout({ activa, titulo, descripcion, children, ancho = 'max-w-7xl' }) {

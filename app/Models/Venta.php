@@ -21,10 +21,15 @@ class Venta extends Model
         'items_live',
         'nombre_entrega',
         'punto_entrega',
+        'entregado_at',
+        'aviso_ventana_at',
+        'avisos_ventana',
     ];
 
     protected $casts = [
         'verificado_at' => 'datetime',
+        'entregado_at' => 'datetime',
+        'aviso_ventana_at' => 'datetime',
         'items_live' => 'array',
     ];
 

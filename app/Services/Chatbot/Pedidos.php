@@ -152,12 +152,10 @@ class Pedidos
         $descripcion = trim((string) ($item['descripcion'] ?? ''));
         $precio = round((float) str_replace(',', '.', (string) ($item['precio'] ?? 0)), 2);
         $cantidad = (int) ($item['cantidad'] ?? 1);
-        $maximo = (float) config('chatbot.live.precio_maximo');
-
         if ($descripcion === '') {
             throw new InvalidArgumentException('Cada producto necesita una descripción corta.');
         }
-        if ($precio <= 0 || $precio > $maximo) {
+        if ($precio <= 0) {
             throw new InvalidArgumentException("El precio {$precio} no es válido. Pregúntale al cliente el precio que le dijeron en el live.");
         }
         if ($cantidad < 1 || $cantidad > config('chatbot.live.cantidad_maxima')) {
@@ -249,8 +247,26 @@ class Pedidos
         $contacto = $venta->contactoWhatsapp;
         $plantilla = Ajustes::get('chatbot_mensaje_pago_confirmado');
         if ($contacto && $contacto->ventana_abierta && filled($plantilla)) {
-            $this->mensajeria->enviarTexto($contacto, str_replace('{pedido}', (string) $venta->id, $plantilla), 'humano', $idAdmin);
+            $this->mensajeria->enviarTexto($contacto, $this->mensajePagoConfirmado($venta, $plantilla), 'humano', $idAdmin);
         }
+    }
+
+    /**
+     * {pedido} is the order number; {entrega} is the pickup point and name when the customer already
+     * gave them, or the question for them when not; {nombre} and {punto} are those two alone.
+     */
+    public function mensajePagoConfirmado(Venta $venta, string $plantilla): string
+    {
+        $entrega = filled($venta->nombre_entrega) && filled($venta->punto_entrega)
+            ? "Entrega: {$venta->punto_entrega}, a nombre de {$venta->nombre_entrega}. Te escribiremos por aquí cuando esté listo."
+            : '¿En qué punto te gustaría recogerlo? Escríbenos también tu nombre y apellido para la entrega.';
+
+        return trim(strtr($plantilla, [
+            '{pedido}' => (string) $venta->id,
+            '{entrega}' => $entrega,
+            '{nombre}' => (string) ($venta->nombre_entrega ?: $venta->contactoWhatsapp?->nombre_visible),
+            '{punto}' => (string) $venta->punto_entrega,
+        ]));
     }
 
     public function cancelar(Venta $venta): void
