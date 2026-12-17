@@ -10,12 +10,14 @@ class WhatsappContacto extends Model
 
     protected $fillable = [
         'wa_id', 'nombre_perfil', 'nombre', 'notas', 'id_cliente', 'modo', 'aprobacion', 'motivo_humano', 'respondido_hasta',
-        'ultimo_entrante_at', 'ultimo_mensaje_at', 'no_leidos',
+        'ultimo_entrante_at', 'ultimo_mensaje_at', 'no_leidos', 'archivado_at', 'fijado_at',
     ];
 
     protected $casts = [
         'ultimo_entrante_at' => 'datetime',
         'ultimo_mensaje_at' => 'datetime',
+        'archivado_at' => 'datetime',
+        'fijado_at' => 'datetime',
     ];
 
     protected $appends = ['nombre_visible', 'ventana_abierta'];

@@ -10,7 +10,12 @@ class WhatsappMensaje extends Model
 
     protected $fillable = [
         'id_contacto', 'wa_message_id', 'direccion', 'autor', 'tipo', 'texto', 'url_media',
+        'nombre_archivo', 'mime', 'datos', 'responde_a', 'reaccion_cliente', 'reaccion_equipo',
         'estado', 'error', 'id_admin',
+    ];
+
+    protected $casts = [
+        'datos' => 'array',
     ];
 
     protected $appends = ['url_publica'];
@@ -23,6 +28,12 @@ class WhatsappMensaje extends Model
     public function contacto()
     {
         return $this->belongsTo(WhatsappContacto::class, 'id_contacto');
+    }
+
+    /** The message this one quotes (a WhatsApp reply). */
+    public function respondeA()
+    {
+        return $this->belongsTo(self::class, 'responde_a');
     }
 
     public function admin()

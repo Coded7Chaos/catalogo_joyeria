@@ -102,6 +102,11 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::post('/chats/{id}/modo', 'modo')->name('modo');
         Route::post('/chats/{id}/aprobacion', 'aprobacion')->name('aprobacion');
         Route::post('/chats/{id}/responder', 'responder')->name('responder');
+        Route::post('/chats/{id}/archivar', 'archivar')->name('archivar');
+        Route::post('/chats/{id}/fijar', 'fijar')->name('fijar');
+        Route::post('/chats/{id}/no-leido', 'noLeido')->name('no-leido');
+        Route::delete('/chats/{id}', 'eliminar')->name('eliminar');
+        Route::post('/mensajes/{id}/reaccion', 'reaccion')->name('reaccion');
         Route::post('/encendido', 'encendido')->name('encendido');
         Route::post('/proveedor', 'proveedor')->name('proveedor');
         Route::post('/modelo-local/probar', 'probarModeloLocal')->name('modelo-local.probar');

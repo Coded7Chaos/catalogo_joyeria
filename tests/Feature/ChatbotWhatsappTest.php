@@ -56,6 +56,7 @@ class ChatbotWhatsappTest extends TestCase
             'graph.facebook.com/*/media-1' => Http::response(['url' => 'https://lookaside.fbsbx.com/archivo', 'mime_type' => 'image/jpeg']),
             'lookaside.fbsbx.com/*' => Http::response('jpgdata'),
             'graph.facebook.com/*/messages' => fn () => Http::response(['messages' => [['id' => 'wamid.'.uniqid('', true)]]]),
+            'graph.facebook.com/*/123456/media' => fn () => Http::response(['id' => 'subido-'.uniqid()]),
             // The store's local model (Ollama behind the Cloudflare Tunnel): answers queued in $this->ollama.
             'ia.test/*' => fn () => array_shift($this->ollama) ?? Http::response(['error' => 'sin respuesta de prueba'], 500),
             '*' => Http::response([], 404),
@@ -949,6 +950,246 @@ class ChatbotWhatsappTest extends TestCase
         $this->actingAs($admin)->post('/admin/whatsapp/modelo-local/probar')->assertSessionHasErrors(['modelo_local' => 'Cloudflare Access no dejó pasar al servidor: revisa CHATBOT_LOCAL_CF_ID y CHATBOT_LOCAL_CF_SECRET.']);
 
         $this->actingAs($admin)->post('/admin/whatsapp/proveedor', ['proveedor' => 'otro'])->assertSessionHasErrors('proveedor');
+    }
+
+    // ── Chats like WhatsApp ──────────────────────────────────────────────
+
+    /** Sends to the chat like the panel does (JSON). */
+    private function enviarDesdeElPanel(WhatsappContacto $contacto, array $datos)
+    {
+        return $this->actingAs($this->admin())->post("/admin/whatsapp/chats/{$contacto->id}/mensajes", $datos, ['Accept' => 'application/json']);
+    }
+
+    private function subidasWhatsapp(): array
+    {
+        return collect(Http::recorded())->map(fn ($par) => $par[0])->filter(fn ($r) => str_ends_with($r->url(), '/media'))->values()->all();
+    }
+
+    public function test_videos_stickers_locations_contacts_and_replies_from_the_customer_are_stored(): void
+    {
+        $contacto = WhatsappContacto::create(['wa_id' => '59170000001', 'ultimo_entrante_at' => now(), 'ultimo_mensaje_at' => now(), 'modo' => 'humano']);
+        $nuestro = $contacto->mensajes()->create(['direccion' => 'saliente', 'autor' => 'humano', 'tipo' => 'texto', 'texto' => '¿Te lo envío al Obelisco?', 'wa_message_id' => 'wamid.nuestro', 'estado' => 'leido']);
+        $base = ['from' => '59170000001', 'timestamp' => (string) now()->timestamp];
+
+        $this->webhook([
+            $base + ['id' => 'wamid.v', 'type' => 'video', 'video' => ['id' => 'media-1', 'mime_type' => 'video/mp4', 'caption' => 'Así lo quiero']],
+            $base + ['id' => 'wamid.s', 'type' => 'sticker', 'sticker' => ['id' => 'media-1', 'mime_type' => 'image/webp', 'animated' => false]],
+            $base + ['id' => 'wamid.u', 'type' => 'location', 'location' => ['latitude' => -16.5, 'longitude' => -68.13, 'name' => 'Teleférico Morado', 'address' => 'Obelisco']],
+            $base + ['id' => 'wamid.c', 'type' => 'contacts', 'contacts' => [['name' => ['formatted_name' => 'Mamá'], 'phones' => [['phone' => '+591 70000002']]]]],
+            $base + ['id' => 'wamid.r', 'type' => 'text', 'text' => ['body' => 'Sí, ahí porfa'], 'context' => ['from' => '59170000000', 'id' => 'wamid.nuestro']],
+            $base + ['id' => 'wamid.x', 'type' => 'unsupported', 'errors' => [['code' => 131051]]],
+        ])->assertOk();
+
+        $mensajes = $contacto->mensajes()->where('direccion', 'entrante')->orderBy('id')->get();
+        $this->assertSame(['video', 'sticker', 'ubicacion', 'contacto', 'texto', 'otro'], $mensajes->pluck('tipo')->all());
+        $this->assertSame('Así lo quiero', $mensajes[0]->texto);
+        $this->assertNotNull($mensajes[0]->url_media);
+        $this->assertSame(-16.5, $mensajes[2]->datos['latitud']);
+        $this->assertSame('Teleférico Morado · Obelisco', $mensajes[2]->texto);
+        $this->assertSame('Mamá +591 70000002', $mensajes[3]->texto);
+        $this->assertSame($nuestro->id, $mensajes[4]->responde_a);
+
+        // The panel shows the quoted message above the reply.
+        $chat = $this->actingAs($this->admin())->getJson("/admin/whatsapp/chats/{$contacto->id}/mensajes")->json('mensajes');
+        $this->assertSame('¿Te lo envío al Obelisco?', collect($chat)->firstWhere('texto', 'Sí, ahí porfa')['cita']['texto']);
+    }
+
+    public function test_the_bot_knows_which_message_the_customer_answers(): void
+    {
+        $contacto = WhatsappContacto::create(['wa_id' => '59170000001', 'aprobacion' => 'aprobado']);
+        $contacto->mensajes()->create(['direccion' => 'saliente', 'autor' => 'bot', 'tipo' => 'texto', 'texto' => '¿Me pasas tu nombre completo?', 'wa_message_id' => 'wamid.pregunta']);
+
+        $this->webhook([$this->texto('Ana Pérez') + ['context' => ['from' => '59170000000', 'id' => 'wamid.pregunta']]])->assertOk();
+
+        $ultimo = collect($this->claude->llamadas[0]['mensajes'])->last()['content'][0]['text'];
+        $this->assertSame('(Respondiendo a: «¿Me pasas tu nombre completo?») Ana Pérez', $ultimo);
+    }
+
+    public function test_a_customer_reaction_goes_on_the_message_and_the_bot_does_not_answer_it(): void
+    {
+        $contacto = WhatsappContacto::create(['wa_id' => '59170000001', 'aprobacion' => 'aprobado', 'ultimo_entrante_at' => now()->subHour(), 'ultimo_mensaje_at' => now()]);
+        $mensaje = $contacto->mensajes()->create(['direccion' => 'saliente', 'autor' => 'bot', 'tipo' => 'texto', 'texto' => 'Tu pedido está listo', 'wa_message_id' => 'wamid.listo']);
+        $reaccion = fn (array $datos) => ['from' => '59170000001', 'id' => 'wamid.reaccion'.uniqid(), 'timestamp' => (string) now()->timestamp, 'type' => 'reaction', 'reaction' => $datos];
+
+        $this->webhook([$reaccion(['message_id' => 'wamid.listo', 'emoji' => '❤️'])])->assertOk();
+
+        $this->assertSame('❤️', $mensaje->fresh()->reaccion_cliente);
+        $this->assertSame(1, $contacto->mensajes()->count());
+        $this->assertSame([], $this->claude->llamadas);
+
+        // Taking the reaction away arrives without an emoji.
+        $this->webhook([$reaccion(['message_id' => 'wamid.listo'])])->assertOk();
+        $this->assertNull($mensaje->fresh()->reaccion_cliente);
+    }
+
+    public function test_staff_send_photos_documents_and_voice_notes_uploaded_to_whatsapp(): void
+    {
+        $contacto = WhatsappContacto::create(['wa_id' => '59170000001', 'ultimo_entrante_at' => now()->subHour(), 'ultimo_mensaje_at' => now()]);
+        $citado = $contacto->mensajes()->create(['direccion' => 'entrante', 'autor' => 'cliente', 'tipo' => 'texto', 'texto' => '¿Tienes fotos?', 'wa_message_id' => 'wamid.pregunta']);
+
+        $this->enviarDesdeElPanel($contacto, [
+            'texto' => 'Mira estos modelos',
+            'responde_a' => $citado->id,
+            'archivos' => [
+                UploadedFile::fake()->image('anillo.jpg', 800, 800),
+                // Word files look like ZIP files to the server: the extension decides.
+                UploadedFile::fake()->createWithContent('catalogo.docx', 'PK contenido')->mimeType('application/zip'),
+            ],
+        ])->assertOk()->assertJsonPath('error', null)->assertJsonCount(2, 'mensajes');
+
+        $this->enviarDesdeElPanel($contacto, ['voz' => true, 'archivos' => [UploadedFile::fake()->createWithContent('nota.ogg', 'OggS audio')->mimeType('audio/ogg')]])->assertOk();
+
+        $this->assertCount(3, $this->subidasWhatsapp());
+        $envios = $this->enviosWhatsapp();
+        $this->assertSame('image', $envios[0]['type']);
+        $this->assertSame('Mira estos modelos', $envios[0]['image']['caption']);
+        $this->assertSame('wamid.pregunta', $envios[0]['context']['message_id']);
+        $this->assertSame('document', $envios[1]['type']);
+        $this->assertSame('catalogo.docx', $envios[1]['document']['filename']);
+        $this->assertArrayNotHasKey('context', $envios[1]);
+        $this->assertSame(['id' => $envios[2]['audio']['id'], 'voice' => true], $envios[2]['audio']);
+
+        $this->assertSame(['imagen', 'documento', 'audio'], $contacto->mensajes()->where('direccion', 'saliente')->orderBy('id')->pluck('tipo')->all());
+        $this->assertSame($citado->id, $contacto->mensajes()->where('tipo', 'imagen')->value('responde_a'));
+        $this->assertSame('humano', $contacto->fresh()->modo);
+        foreach ($contacto->mensajes()->whereNotNull('url_media')->pluck('url_media') as $ruta) {
+            Storage::disk('public')->assertExists($ruta);
+        }
+    }
+
+    public function test_files_whatsapp_refuses_are_not_sent(): void
+    {
+        $contacto = WhatsappContacto::create(['wa_id' => '59170000001', 'ultimo_entrante_at' => now()->subHour(), 'ultimo_mensaje_at' => now()]);
+
+        $this->enviarDesdeElPanel($contacto, ['texto' => 'Te paso las fotos', 'archivos' => [
+            UploadedFile::fake()->image('ok.jpg'),
+            UploadedFile::fake()->create('fotos.zip', 20, 'application/zip'),
+        ]])->assertStatus(422)->assertJsonPath('error', 'fotos.zip: WhatsApp no deja enviar ese tipo de archivo. Envíalo como PDF, Word, Excel, PowerPoint o texto.');
+
+        $this->enviarDesdeElPanel($contacto, ['archivos' => [UploadedFile::fake()->create('video.mp4', 17 * 1024, 'video/mp4')]])
+            ->assertStatus(422)->assertJsonPath('error', 'video.mp4: WhatsApp no deja enviar videos de más de 16 MB.');
+
+        $this->assertSame([], $this->enviosWhatsapp());
+        $this->assertSame(0, $contacto->mensajes()->count());
+    }
+
+    public function test_staff_send_a_location_and_react_to_messages(): void
+    {
+        $contacto = WhatsappContacto::create(['wa_id' => '59170000001', 'ultimo_entrante_at' => now()->subHour(), 'ultimo_mensaje_at' => now()]);
+        $mensaje = $contacto->mensajes()->create(['direccion' => 'entrante', 'autor' => 'cliente', 'tipo' => 'texto', 'texto' => 'Ya pagué', 'wa_message_id' => 'wamid.pago']);
+
+        $this->enviarDesdeElPanel($contacto, ['ubicacion' => ['latitud' => -16.5, 'longitud' => -68.13, 'nombre' => 'Teleférico Morado, estación Obelisco']])->assertOk();
+        $this->assertSame(['latitude' => -16.5, 'longitude' => -68.13, 'name' => 'Teleférico Morado, estación Obelisco'], $this->enviosWhatsapp()[0]['location']);
+
+        $this->actingAs($this->admin())->postJson("/admin/whatsapp/mensajes/{$mensaje->id}/reaccion", ['emoji' => '🙏'])
+            ->assertOk()->assertJsonPath('mensaje.reaccion_equipo', '🙏');
+        $this->assertSame(['message_id' => 'wamid.pago', 'emoji' => '🙏'], $this->enviosWhatsapp()[1]['reaction']);
+
+        $this->actingAs($this->admin())->postJson("/admin/whatsapp/mensajes/{$mensaje->id}/reaccion", ['emoji' => ''])->assertOk();
+        $this->assertNull($mensaje->fresh()->reaccion_equipo);
+        $this->assertSame('', $this->enviosWhatsapp()[2]['reaction']['emoji']);
+    }
+
+    public function test_chats_go_by_date_with_pinned_ones_on_top_and_archived_ones_apart(): void
+    {
+        $chat = fn (string $wa, string $nombre, $cuando, array $extra = []) => WhatsappContacto::create($extra + ['wa_id' => $wa, 'nombre' => $nombre, 'ultimo_mensaje_at' => $cuando, 'aprobacion' => 'aprobado']);
+        $viejo = $chat('59170000011', 'Rosa', now()->subDays(3));
+        $nuevo = $chat('59170000012', 'Carla', now()->subMinutes(5));
+        $medio = $chat('59170000013', 'Lucía', now()->subDay(), ['no_leidos' => 2, 'aprobacion' => 'pendiente']);
+        $archivado = $chat('59170000014', 'Marta', now());
+        $admin = $this->admin();
+
+        $this->actingAs($admin)->post("/admin/whatsapp/chats/{$archivado->id}/archivar", ['archivado' => true]);
+        $this->actingAs($admin)->post("/admin/whatsapp/chats/{$viejo->id}/fijar", ['fijado' => true]);
+
+        $lista = fn (string $consulta = '') => collect($this->actingAs($admin)->getJson('/admin/whatsapp/estado'.$consulta)->json('contactos'))->pluck('id')->all();
+        $this->assertSame([$viejo->id, $nuevo->id, $medio->id], $lista());
+        $this->assertSame([$archivado->id], $lista('?vista=archivados'));
+        $this->assertSame([$medio->id], $lista('?vista=no_leidos'));
+        $this->assertSame([$medio->id], $lista('?vista=por_aprobar'));
+        $this->assertSame(['archivados' => 1, 'no_leidos' => 1, 'por_aprobar' => 1, 'persona' => 0, 'archivados_no_leidos' => 0],
+            $this->actingAs($admin)->getJson('/admin/whatsapp/estado')->json('conteos'));
+
+        // A new message brings the archived chat back to the list.
+        $this->webhook([['from' => '59170000014', 'id' => 'wamid.vuelve', 'timestamp' => (string) now()->timestamp, 'type' => 'text', 'text' => ['body' => 'Hola de nuevo']]])->assertOk();
+        $this->assertNull($archivado->fresh()->archivado_at);
+        $this->assertSame([$viejo->id, $archivado->id, $nuevo->id, $medio->id], $lista());
+
+        // Marking as unread keeps a reminder.
+        $this->actingAs($admin)->post("/admin/whatsapp/chats/{$nuevo->id}/no-leido")->assertRedirect('/admin/whatsapp');
+        $this->assertSame(1, $nuevo->fresh()->no_leidos);
+    }
+
+    public function test_the_search_finds_chats_by_name_or_number_and_words_inside_the_messages(): void
+    {
+        $ana = WhatsappContacto::create(['wa_id' => '59171234567', 'nombre' => 'Ana Pérez', 'ultimo_mensaje_at' => now(), 'archivado_at' => now()]);
+        $luis = WhatsappContacto::create(['wa_id' => '59176543210', 'nombre_perfil' => 'Luis', 'ultimo_mensaje_at' => now()]);
+        $mensaje = $luis->mensajes()->create(['direccion' => 'entrante', 'autor' => 'cliente', 'tipo' => 'texto', 'texto' => 'Quiero el collar de perlas dorado para el sábado']);
+        $admin = $this->admin();
+
+        $buscar = fn (string $q) => $this->actingAs($admin)->getJson('/admin/whatsapp/estado?q='.urlencode($q))->json();
+
+        $this->assertSame([$ana->id], collect($buscar('ana')['contactos'])->pluck('id')->all());
+        $this->assertSame([$ana->id], collect($buscar('+591 712')['contactos'])->pluck('id')->all());
+        $this->assertSame([$luis->id], collect($buscar('6543')['contactos'])->pluck('id')->all());
+
+        $resultado = $buscar('perlas');
+        $this->assertSame([], $resultado['contactos']);
+        $this->assertSame([['id' => $mensaje->id, 'id_contacto' => $luis->id]], collect($resultado['resultados'])->map(fn ($r) => ['id' => $r['id'], 'id_contacto' => $r['id_contacto']])->all());
+        $this->assertStringContainsString('collar de perlas', $resultado['resultados'][0]['texto']);
+
+        // Opening a result loads the chat from a little before that message.
+        for ($i = 0; $i < 100; $i++) {
+            $luis->mensajes()->create(['direccion' => 'entrante', 'autor' => 'cliente', 'tipo' => 'texto', 'texto' => "Mensaje {$i}"]);
+        }
+        $this->actingAs($admin)->get("/admin/whatsapp?c={$luis->id}&m={$mensaje->id}")
+            ->assertInertia(fn ($pagina) => $pagina->where('seleccionado.mensajes.0.id', $mensaje->id)->where('ancla', $mensaje->id)->where('seleccionado.hay_anteriores', false));
+        $this->actingAs($admin)->get("/admin/whatsapp?c={$luis->id}")
+            ->assertInertia(fn ($pagina) => $pagina->has('seleccionado.mensajes', 60)->where('seleccionado.hay_anteriores', true));
+    }
+
+    public function test_deleting_a_chat_needs_typing_eliminar_and_keeps_the_contact_and_its_orders(): void
+    {
+        $disco = Storage::disk('public');
+        $contacto = WhatsappContacto::create(['wa_id' => '59170000001', 'nombre' => 'Ana', 'notas' => 'Clienta de los lives', 'ultimo_mensaje_at' => now()]);
+        foreach (['whatsapp/2026/12/comprobante.jpg', 'whatsapp/2026/12/captura.jpg', 'whatsapp/2026/12/otra.jpg', 'qr/50.png'] as $ruta) {
+            $disco->put($ruta, 'x');
+            $contacto->mensajes()->create(['direccion' => 'entrante', 'autor' => 'cliente', 'tipo' => 'imagen', 'url_media' => $ruta]);
+        }
+        $venta = Venta::create(['monto_total' => 50, 'url_comprobante' => 'whatsapp/2026/12/comprobante.jpg', 'observaciones' => '', 'origen' => 'whatsapp',
+            'id_contacto_whatsapp' => $contacto->id, 'items_live' => [['descripcion' => 'Aretes', 'cantidad' => 1, 'precio' => 50, 'imagen' => 'whatsapp/2026/12/captura.jpg']]]);
+        $admin = $this->admin();
+
+        $this->actingAs($admin)->delete("/admin/whatsapp/chats/{$contacto->id}")->assertSessionHasErrors('confirmacion');
+        $this->actingAs($admin)->delete("/admin/whatsapp/chats/{$contacto->id}", ['confirmacion' => 'borrar'])->assertSessionHasErrors('confirmacion');
+        $this->assertSame(4, $contacto->mensajes()->count());
+
+        $this->actingAs($admin)->delete("/admin/whatsapp/chats/{$contacto->id}", ['confirmacion' => 'eliminar'])->assertRedirect('/admin/whatsapp');
+
+        $this->assertSame(0, $contacto->mensajes()->count());
+        $this->assertSame('Clienta de los lives', $contacto->fresh()->notas);
+        $this->assertNull($contacto->fresh()->ultimo_mensaje_at);
+        $this->assertSame($contacto->id, $venta->fresh()->id_contacto_whatsapp);
+        $disco->assertExists(['whatsapp/2026/12/comprobante.jpg', 'whatsapp/2026/12/captura.jpg', 'qr/50.png']);
+        $disco->assertMissing('whatsapp/2026/12/otra.jpg');
+        $this->assertSame([], $this->actingAs($admin)->getJson('/admin/whatsapp/estado')->json('contactos'));
+    }
+
+    public function test_the_open_chat_gets_new_messages_and_the_ticks_and_reactions_that_changed(): void
+    {
+        $contacto = WhatsappContacto::create(['wa_id' => '59170000001', 'ultimo_entrante_at' => now(), 'ultimo_mensaje_at' => now(), 'modo' => 'humano']);
+        $enviado = $contacto->mensajes()->create(['direccion' => 'saliente', 'autor' => 'humano', 'tipo' => 'texto', 'texto' => 'Hola', 'wa_message_id' => 'wamid.hola', 'estado' => 'enviado']);
+        $admin = $this->admin();
+        $primera = $this->actingAs($admin)->getJson("/admin/whatsapp/chats/{$contacto->id}/mensajes")->json();
+
+        $this->travel(5)->seconds();
+        $cuerpo = ['object' => 'whatsapp_business_account', 'entry' => [['changes' => [['value' => ['statuses' => [['id' => 'wamid.hola', 'status' => 'read']]]]]]]];
+        $json = json_encode($cuerpo);
+        $this->call('POST', '/webhooks/whatsapp', [], [], [], ['CONTENT_TYPE' => 'application/json', 'HTTP_X_HUB_SIGNATURE_256' => 'sha256='.hash_hmac('sha256', $json, 'secreto-app')], $json);
+        $this->webhook([$this->texto('¡Gracias!', 'wamid.gracias')]);
+
+        $cambios = $this->actingAs($admin)->getJson("/admin/whatsapp/chats/{$contacto->id}/mensajes?despues={$enviado->id}&cambios_desde=".urlencode($primera['servidor_at']))->json('mensajes');
+        $this->assertSame([[$enviado->id, 'leido'], [$enviado->id + 1, 'recibido']], collect($cambios)->map(fn ($m) => [$m['id'], $m['estado']])->all());
     }
 }
 
