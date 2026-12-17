@@ -69,34 +69,59 @@ export function Ventana({ desde, compacto = false, soloSiQuedaPoco = false }) {
     );
 }
 
-export default function WhatsappLayout({ activa, titulo, descripcion, children, ancho = 'max-w-7xl' }) {
+/**
+ * `pantallaCompleta` fills the window below the admin bar on computers (the chats); the page's own content then scrolls inside.
+ * On phones the page scrolls as usual, except with an open chat, which fills the screen.
+ * `soloContenidoEnMovil` hides the title and tabs on phones, for an open chat.
+ */
+export default function WhatsappLayout({ activa, titulo, descripcion, children, ancho = 'max-w-7xl', pantallaCompleta = false, soloContenidoEnMovil = false }) {
     const { flash, errors } = usePage().props;
     const errores = Object.values(errors ?? {});
+
+    const encabezado = (
+        <div className={`flex flex-wrap items-end justify-between gap-x-4 gap-y-2 ${pantallaCompleta ? 'mb-3' : 'mb-6'} ${soloContenidoEnMovil ? 'hidden lg:flex' : ''}`}>
+            <div>
+                <h1 className={`font-display font-normal leading-none text-tinta ${pantallaCompleta ? 'text-[28px] sm:text-[32px]' : 'text-[40px]'}`}>{titulo}</h1>
+                {descripcion && <p className="mt-1 max-w-2xl text-sm text-joya-gray">{descripcion}</p>}
+            </div>
+            <nav className="-mx-1 flex max-w-full gap-1 overflow-x-auto rounded-full border border-joya-border bg-white p-1">
+                {pestanas.map((p) => (
+                    <Link
+                        key={p.key}
+                        href={p.href}
+                        className={`shrink-0 rounded-full px-4 py-1.5 text-[13px] transition-colors ${activa === p.key ? 'bg-vino text-white' : 'text-joya-gray hover:text-vino'}`}
+                    >
+                        {p.label}
+                    </Link>
+                ))}
+            </nav>
+        </div>
+    );
+
+    const avisos = (
+        <>
+            {flash?.status && <div className="mb-3 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm font-medium text-green-700">{flash.status}</div>}
+            {errores.length > 0 && <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{errores.join(' ')}</div>}
+        </>
+    );
+
+    if (pantallaCompleta) {
+        return (
+            <AdminLayout title={`WhatsApp - ${titulo}`} active="whatsapp">
+                <div className={`mx-auto flex flex-col lg:h-[calc(100dvh-4rem)] lg:min-h-[520px] ${ancho} ${soloContenidoEnMovil ? 'h-[calc(100dvh-4rem)] p-0 lg:px-6 lg:py-4' : 'min-h-[calc(100dvh-4rem)] px-3 py-3 sm:px-4 lg:px-6 lg:py-4'}`}>
+                    {encabezado}
+                    <div className={soloContenidoEnMovil ? 'px-2 pt-2 lg:p-0' : ''}>{avisos}</div>
+                    {children}
+                </div>
+            </AdminLayout>
+        );
+    }
 
     return (
         <AdminLayout title={`WhatsApp - ${titulo}`} active="whatsapp">
             <div className={`mx-auto ${ancho} px-4 py-8 sm:px-6 lg:px-8`}>
-                <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-                    <div>
-                        <h1 className="font-display text-[40px] font-normal leading-none text-tinta">{titulo}</h1>
-                        {descripcion && <p className="mt-1 max-w-2xl text-sm text-joya-gray">{descripcion}</p>}
-                    </div>
-                    <nav className="flex flex-wrap gap-1 rounded-full border border-joya-border bg-white p-1">
-                        {pestanas.map((p) => (
-                            <Link
-                                key={p.key}
-                                href={p.href}
-                                className={`rounded-full px-4 py-1.5 text-[13px] transition-colors ${activa === p.key ? 'bg-vino text-white' : 'text-joya-gray hover:text-vino'}`}
-                            >
-                                {p.label}
-                            </Link>
-                        ))}
-                    </nav>
-                </div>
-
-                {flash?.status && <div className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm font-medium text-green-700">{flash.status}</div>}
-                {errores.length > 0 && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{errores.join(' ')}</div>}
-
+                {encabezado}
+                {avisos}
                 {children}
             </div>
         </AdminLayout>

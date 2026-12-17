@@ -7,6 +7,7 @@ use App\Models\WhatsappContacto;
 use App\Models\WhatsappMensaje;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Sleep;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Throwable;
 
@@ -306,18 +307,32 @@ class AsistenteVentas
 
         if ($m->direccion === 'saliente') {
             $prefijo = $m->autor === 'humano' ? '[Escrito por una persona del equipo] ' : '';
-            $contenido = $m->tipo === 'imagen' ? $prefijo.'[Se envió una imagen'.($texto ? ': '.$texto : '').']' : ($texto === '' ? '' : $prefijo.$texto);
+            $adjunto = [
+                'imagen' => 'una imagen', 'video' => 'un video', 'audio' => 'un audio', 'documento' => 'un archivo',
+                'ubicacion' => 'una ubicación', 'sticker' => 'un sticker',
+            ][$m->tipo] ?? null;
+            $contenido = $adjunto ? $prefijo."[Se envió {$adjunto}".($texto ? ': '.$texto : '').']' : ($texto === '' ? '' : $prefijo.$texto);
 
             return $contenido === '' ? [] : [['type' => 'text', 'text' => $contenido]];
         }
 
         $contenido = match ($m->tipo) {
             'imagen' => "[Imagen {$m->id}".($texto ? ", con el texto: {$texto}" : ', sin texto').']',
+            'video' => '[El cliente envió un video. No puedes verlo'.($texto ? ". Texto: {$texto}" : '').']',
             'audio' => '[El cliente envió un audio de voz. No puedes escucharlo.]',
+            'sticker' => '[El cliente envió un sticker.]',
             'documento' => '[El cliente envió un archivo'.($texto ? ': '.$texto : '').']',
+            'ubicacion' => '[El cliente compartió una ubicación'.($texto ? ': '.$texto : '').']',
+            'contacto' => '[El cliente compartió un contacto'.($texto ? ': '.$texto : '').']',
             'otro' => $texto ?: '[El cliente envió un mensaje que no se puede leer aquí.]',
             default => $texto,
         };
+
+        // A WhatsApp reply quotes an earlier message: the bot needs to know which one.
+        if ($contenido !== '' && $m->responde_a && ($citado = $m->respondeA)) {
+            $cita = trim((string) $citado->texto) ?: '['.$citado->tipo.']';
+            $contenido = '(Respondiendo a: «'.Str::limit($cita, 120).'») '.$contenido;
+        }
 
         return $contenido === '' ? [] : [['type' => 'text', 'text' => $contenido]];
     }
