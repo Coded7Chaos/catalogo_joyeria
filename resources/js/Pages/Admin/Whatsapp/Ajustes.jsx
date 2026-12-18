@@ -117,6 +117,12 @@ function ControlDelBot({ form, zona, configuracion }) {
             <Interruptor form={form} clave="chatbot_respuestas_activas" etiqueta="Respuestas del bot encendidas" ayuda="Apagado: el bot no responde ningún chat (no se gasta nada)." />
             <Interruptor
                 form={form}
+                clave="chatbot_leer_imagenes"
+                etiqueta="El bot lee las capturas"
+                ayuda="Claude ve las últimas capturas del cliente y busca «mio» y el precio. Cuesta poco: cerca de 1 a 3 dólares por cada 1.000 capturas. Los comprobantes nunca se le muestran. Solo funciona con Claude, no con el modelo local."
+            />
+            <Interruptor
+                form={form}
                 clave="chatbot_requiere_aprobacion"
                 etiqueta="Aprobar cada chat nuevo antes de que responda"
                 ayuda="Un número que escribe por primera vez queda 'Por aprobar' hasta que presiones 'Aprobar y que responda el bot'."

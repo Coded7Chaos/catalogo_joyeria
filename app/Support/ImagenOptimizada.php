@@ -72,7 +72,15 @@ class ImagenOptimizada
         $alto = imagesy($imagen);
         if (max($ancho, $alto) > $max) {
             $escala = $max / max($ancho, $alto);
-            $reducida = imagescale($imagen, (int) round($ancho * $escala), (int) round($alto * $escala), IMG_BICUBIC);
+            [$nuevoAncho, $nuevoAlto] = [max(1, (int) round($ancho * $escala)), max(1, (int) round($alto * $escala))];
+            // imagescale() with IMG_BICUBIC returns false on some GD builds (the photo stayed full size):
+            // imagecopyresampled works everywhere and looks as good.
+            $reducida = imagecreatetruecolor($nuevoAncho, $nuevoAlto);
+            imagealphablending($reducida, false);
+            imagesavealpha($reducida, true);
+            if (! imagecopyresampled($reducida, $imagen, 0, 0, 0, 0, $nuevoAncho, $nuevoAlto, $ancho, $alto)) {
+                $reducida = imagescale($imagen, $nuevoAncho, $nuevoAlto);
+            }
             if ($reducida) {
                 imagedestroy($imagen);
                 $imagen = $reducida;

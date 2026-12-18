@@ -94,7 +94,7 @@ function Contenido({ m, alVerImagen }) {
                 </div>
             );
         case 'otro':
-            return <NoDisponible texto="El cliente envió algo que WhatsApp solo deja ver en el celular (una encuesta, un mensaje de una sola vista u otro)." />;
+            return <NoDisponible texto="El cliente envió algo que WhatsApp no deja ver desde aquí: casi siempre una foto o video de «ver una vez», o una encuesta. Nadie puede abrirlo; pídele que lo envíe de nuevo como foto normal." />;
         default:
             return null;
     }

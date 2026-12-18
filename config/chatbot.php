@@ -23,6 +23,8 @@ return [
         'max_tokens' => (int) env('CHATBOT_MAX_TOKENS', 4096),
         // How many earlier messages of the chat the assistant reads each time. Fewer messages, cheaper replies.
         'historial' => (int) env('CHATBOT_HISTORIAL', 30),
+        // How many of the customer's latest screenshots Claude sees (when "lee las capturas" is on).
+        'imagenes' => (int) env('CHATBOT_IMAGENES', 4),
         // A customer message longer than this is cut before it reaches Claude.
         'max_caracteres_mensaje' => (int) env('CHATBOT_MAX_CARACTERES', 800),
     ],
