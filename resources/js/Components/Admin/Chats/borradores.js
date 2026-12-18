@@ -34,5 +34,8 @@ export const borradores = {
     respondiendo: (id) => guardado(id)?.respondiendo ?? null,
     guardarRespondiendo: (id, mensaje) => guardar(id, { respondiendo: mensaje }),
     adjuntos: (id) => adjuntosEnMemoria.get(id) ?? [],
-    guardarAdjuntos: (id, lista) => (lista.length ? adjuntosEnMemoria.set(id, lista) : adjuntosEnMemoria.delete(id)),
+    guardarAdjuntos: (id, lista) => {
+        if (lista.length) adjuntosEnMemoria.set(id, lista);
+        else adjuntosEnMemoria.delete(id);
+    },
 };

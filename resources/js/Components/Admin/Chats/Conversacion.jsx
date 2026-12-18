@@ -186,7 +186,9 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
     const { contacto, mensajes, pedidos } = datos;
     const nombre = contacto.nombre_visible;
 
-    useEffect(() => borradores.guardarRespondiendo(contacto.id, respondiendo), [contacto.id, respondiendo]);
+    useEffect(() => {
+        borradores.guardarRespondiendo(contacto.id, respondiendo);
+    }, [contacto.id, respondiendo]);
 
     // Page reloads (approving, taking control...) bring fresh data: keep the older messages already loaded.
     useEffect(() => {
