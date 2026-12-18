@@ -36,6 +36,8 @@ El bot habla con naturalidad y no se presenta como bot, pero si un cliente pregu
 
 WhatsApp solo permite mensajes libres hasta 24 horas después del último mensaje del cliente. Pasado ese tiempo, el panel desactiva la caja de respuesta hasta que el cliente vuelva a escribir. (Las plantillas aprobadas por Meta para escribir fuera de esa ventana no están incluidas todavía.)
 
+Si un cliente tiene un pedido pagado sin entregar, el bot le escribe unas horas antes de que se cierre la ventana para que conteste y la ventana siga abierta. Cuando la conversación ya terminó, presiona **Cerrar chat** (arriba del chat, o en el menú ⋮ de la lista): mientras el chat esté cerrado el bot no le escribe por su cuenta. Si el cliente vuelve a escribir, el chat se abre solo; también puedes presionar **Reabrir chat**.
+
 ## Configuración en el servidor (.env)
 
 Estos valores van en el `.env` del hosting, nunca en el código ni en el panel:

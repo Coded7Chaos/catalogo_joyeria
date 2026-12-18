@@ -111,6 +111,7 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::post('/chats/{id}/responder', 'responder')->name('responder');
         Route::post('/chats/{id}/archivar', 'archivar')->name('archivar');
         Route::post('/chats/{id}/fijar', 'fijar')->name('fijar');
+        Route::post('/chats/{id}/cerrar', 'cerrar')->name('cerrar');
         Route::post('/chats/{id}/no-leido', 'noLeido')->name('no-leido');
         Route::post('/chats/{id}/nota-bot', 'notaParaBot')->name('nota-bot');
         Route::get('/chats/{id}/capturas', 'capturas')->name('capturas');

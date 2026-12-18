@@ -358,6 +358,8 @@ class Mensajeria
         $contacto->no_leidos = (int) $contacto->no_leidos + 1;
         // Like WhatsApp: a new message brings an archived chat back to the list.
         $contacto->archivado_at = null;
+        // A closed chat opens again: the customer started a new conversation.
+        $contacto->cerrado_at = null;
         $contacto->save();
 
         // A screenshot with "mio 20" is a product from the live, not a receipt.

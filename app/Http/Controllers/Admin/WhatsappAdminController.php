@@ -216,6 +216,21 @@ class WhatsappAdminController extends Controller
             : "El chat de {$contacto->nombre_visible} volvió a la lista.");
     }
 
+    /**
+     * A closed chat is a conversation that is over: the bot does not write to the customer on its own
+     * (the notice before the 24-hour window ends). It opens again by itself when the customer writes.
+     */
+    public function cerrar(Request $request, int $id)
+    {
+        $contacto = WhatsappContacto::findOrFail($id);
+        $cerrar = $request->boolean('cerrado', true);
+        $contacto->update(['cerrado_at' => $cerrar ? now() : null]);
+
+        return back()->with('status', $cerrar
+            ? "Chat de {$contacto->nombre_visible} cerrado. El bot no le escribirá por su cuenta; si el cliente vuelve a escribir, se abre solo."
+            : "El chat de {$contacto->nombre_visible} está abierto otra vez.");
+    }
+
     /** Pinned chats stay on top of the list. */
     public function fijar(Request $request, int $id)
     {
@@ -1155,6 +1170,7 @@ class WhatsappAdminController extends Controller
                 'pedidos_pendientes' => $c->pedidos_pendientes,
                 'archivado' => $c->archivado_at !== null,
                 'fijado' => $c->fijado_at !== null,
+                'cerrado' => $c->cerrado_at !== null,
                 'ultimo' => $ultimo ? [
                     'texto' => $this->vistaPrevia($ultimo),
                     'direccion' => $ultimo->direccion,
@@ -1292,7 +1308,7 @@ class WhatsappAdminController extends Controller
 
         return [
             'contacto' => $fresco->only(['id', 'wa_id', 'nombre', 'nombre_perfil', 'notas', 'modo', 'aprobacion', 'motivo_humano', 'nombre_visible', 'ventana_abierta', 'ultimo_entrante_at', 'pedido_por_revisar'])
-                + ['archivado' => $fresco->archivado_at !== null, 'fijado' => $fresco->fijado_at !== null, 'total_mensajes' => $contacto->mensajes()->count()],
+                + ['archivado' => $fresco->archivado_at !== null, 'fijado' => $fresco->fijado_at !== null, 'cerrado' => $fresco->cerrado_at !== null, 'total_mensajes' => $contacto->mensajes()->count()],
             // Why the bot would not answer this chat on its own right now (null: it would).
             'pausa_bot' => $this->control->motivoParaNoResponder($fresco),
             'mensajes' => $mensajes->map(fn ($m) => $this->fichaMensaje($m))->values()->all(),

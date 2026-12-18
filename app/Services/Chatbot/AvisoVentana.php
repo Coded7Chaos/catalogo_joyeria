@@ -58,6 +58,7 @@ class AvisoVentana
     /**
      * Paid WhatsApp orders not delivered yet, grouped by chat, whose customer wrote in the last 24 hours
      * and did not get a notice since then (one notice per window, a few per order at most).
+     * Chats the team closed are left alone: the conversation is over.
      *
      * @return Collection<int, Collection<int, Venta>>
      */
@@ -70,6 +71,7 @@ class AvisoVentana
             ->where('avisos_ventana', '<', (int) config('chatbot.aviso_ventana.maximo'))
             ->whereHas('contactoWhatsapp', fn ($q) => $q
                 ->where('aprobacion', '!=', 'bloqueado')
+                ->whereNull('cerrado_at')
                 ->where('ultimo_entrante_at', '>', now()->subDay()))
             ->with('contactoWhatsapp')
             ->get()

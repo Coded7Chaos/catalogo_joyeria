@@ -327,6 +327,7 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
     const cambiarModo = (modo) => router.post(`/admin/whatsapp/chats/${contacto.id}/modo`, { modo }, { preserveScroll: true, preserveState: true });
     const cambiarAprobacion = (aprobacion) => router.post(`/admin/whatsapp/chats/${contacto.id}/aprobacion`, { aprobacion }, { preserveScroll: true, preserveState: true });
     const responderConBot = () => router.post(`/admin/whatsapp/chats/${contacto.id}/responder`, {}, { preserveScroll: true, preserveState: true });
+    const cerrarChat = (cerrado) => router.post(`/admin/whatsapp/chats/${contacto.id}/cerrar`, { cerrado }, { preserveScroll: true, preserveState: true });
     // The team's notes for the bot are not part of the conversation.
     const esperaRespuesta = contacto.ventana_abierta && mensajes.findLast((m) => m.direccion !== 'interno')?.direccion === 'entrante';
     const porRevisar = contacto.pedido_por_revisar;
@@ -334,6 +335,7 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
     const opcionesBot = [
         contacto.aprobacion === 'aprobado' && esperaRespuesta && { texto: 'Responder con el bot', icono: 'enviar', alHacer: responderConBot },
         contacto.aprobacion === 'aprobado' && (contacto.modo === 'bot' ? { texto: 'Tomar el control', icono: 'persona', alHacer: () => cambiarModo('humano') } : { texto: 'Devolver al bot', icono: 'rotar', alHacer: () => cambiarModo('bot') }),
+        contacto.cerrado ? { texto: 'Reabrir chat', icono: 'rotar', alHacer: () => cerrarChat(false) } : { texto: 'Cerrar chat', icono: 'listo', alHacer: () => cerrarChat(true) },
     ].filter(Boolean);
 
     const soltar = (e) => {
@@ -411,6 +413,14 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
                     <span>Chat ignorado: Claude nunca le responde. Puedes responder tú a mano.</span>
                     <button onClick={() => cambiarAprobacion('pendiente')} className="text-vino underline underline-offset-4">
                         Dejar de ignorar
+                    </button>
+                </div>
+            )}
+            {contacto.cerrado && (
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-900">
+                    <span>Chat cerrado: el bot no le escribirá por su cuenta, ni el aviso antes de que se cierren las 24 horas. Si el cliente vuelve a escribir, se abre solo.</span>
+                    <button onClick={() => cerrarChat(false)} className="underline underline-offset-4 hover:text-vino">
+                        Reabrir chat
                     </button>
                 </div>
             )}
