@@ -21,6 +21,7 @@ use App\Jobs\ResponderWhatsapp;
 use App\Models\WhatsappMensaje;
 use App\Services\Chatbot\AvisoVentana;
 use App\Services\Chatbot\ClienteConRespaldo;
+use App\Services\Chatbot\EtiquetasPdf;
 use App\Services\Chatbot\ModeloLocal;
 use Illuminate\Support\Carbon;
 use RuntimeException;
@@ -916,6 +917,34 @@ class ChatbotWhatsappTest extends TestCase
         $pdf->assertOk()->assertHeader('content-type', 'application/pdf');
         $this->assertStringStartsWith('%PDF', $pdf->getContent());
         $this->assertStringContainsString('etiquetas-por-entregar-', $pdf->headers->get('content-disposition'));
+    }
+
+    public function test_every_label_fits_its_box_however_long_its_texts_are(): void
+    {
+        $largo = fn (string $texto, int $letras) => mb_substr(str_repeat($texto.' ', 80), 0, $letras);
+        $etiqueta = fn (array $datos) => $datos + ['sin_nombre_entrega' => false, 'telefono' => '71234567', 'punto' => 'El Prado', 'total' => 'Bs 35.00', 'falta' => null, 'nota' => null];
+        $etiquetas = collect([
+            $etiqueta(['id' => 1, 'nombre' => 'Ana Pérez']),
+            $etiqueta(['id' => 2, 'nombre' => 'María Fernanda Gutiérrez Mamani de Quispe', 'punto' => 'Teleférico Morado, estación Obelisco, salida hacia la avenida Camacho', 'total' => 'Bs 1,250.00', 'falta' => 'Bs 650.00', 'nota' => 'Lleva dos collares y un juego de aretes; pidió bolsita de regalo y que se los entreguen juntos']),
+            $etiqueta(['id' => 3, 'nombre' => 'Rosa Elena Choque Condori Vda. de Fernández Alanoca', 'sin_nombre_entrega' => true, 'telefono' => '+5491134567890', 'punto' => $largo('Zona Sur, calle 21 de Calacoto esquina Avenida Ballivián, frente al Megacenter', 180), 'total' => 'Bs 99,999.00', 'falta' => 'Bs 99,998.00', 'nota' => $largo('Entregar después de las 18:00', 160)]),
+            // The longest the forms allow, words longer than a line, and a name with only emoji.
+            $etiqueta(['id' => 99999, 'nombre' => $largo('Maximiliana Wilfreda Choquehuanca', 150), 'sin_nombre_entrega' => true, 'punto' => $largo('Avenida Mariscal Santa Cruz esquina Colón', 255), 'falta' => 'Bs 10.00', 'nota' => $largo('Regalo', 160)]),
+            $etiqueta(['id' => 5, 'nombre' => str_repeat('W', 150), 'punto' => 'https://maps.app.goo.gl/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789']),
+            $etiqueta(['id' => 6, 'nombre' => '💕✨🌸', 'sin_nombre_entrega' => true, 'punto' => null, 'telefono' => null, 'nota' => '🎁']),
+        ]);
+        $todas = $etiquetas->concat($etiquetas)->values(); // 12 labels: two pages
+
+        $etiquetasPdf = app(EtiquetasPdf::class);
+        $pdf = $etiquetasPdf->crear($todas, 'Prueba', 'Tienda', 'hoy');
+
+        // Measured in the PDF as drawn: no label is cut, so no row is pushed to another page either.
+        $this->assertSame(2, $pdf->getDomPDF()->getCanvas()->get_page_count());
+        $this->assertCount(12, $etiquetasPdf->altos());
+        foreach ($etiquetasPdf->altos() as $i => $alto) {
+            $this->assertLessThanOrEqual(EtiquetasPdf::ALTO, $alto, "La etiqueta del pedido #{$todas[$i]['id']} no entra.");
+        }
+        // A short label keeps its big letters: it isn't made smaller than it needs.
+        $this->assertLessThan(100, $etiquetasPdf->altos()[0]);
     }
 
     // ── Modelo local de respaldo (Ollama) ───────────────────────────────

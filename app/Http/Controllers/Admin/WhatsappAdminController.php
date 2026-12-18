@@ -14,11 +14,11 @@ use App\Services\Chatbot\Ajustes;
 use App\Services\Chatbot\AsistenteVentas;
 use App\Services\Chatbot\ClienteConRespaldo;
 use App\Services\Chatbot\Control;
+use App\Services\Chatbot\EtiquetasPdf;
 use App\Services\Chatbot\Mensajeria;
 use App\Services\Chatbot\ModeloLocal;
 use App\Services\Chatbot\Pedidos;
 use App\Services\Chatbot\WhatsappCliente;
-use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -459,7 +459,7 @@ class WhatsappAdminController extends Controller
     }
 
     /** Printable labels (US Letter, 10 per page) of the orders in the tab or search being viewed. */
-    public function pedidoEtiquetas(Request $request)
+    public function pedidoEtiquetas(Request $request, EtiquetasPdf $etiquetasPdf)
     {
         [$estado, $q] = $this->filtroPedidos($request);
         $pedidos = $this->consultaPedidos($estado, $q)
@@ -475,12 +475,12 @@ class WhatsappAdminController extends Controller
         $titulos = ['por_cobrar' => 'Por cobrar', 'por_entregar' => 'Pagados · por entregar', 'entregados' => 'Entregados', 'cancelados' => 'Cancelados', 'todos' => 'Todos'];
         $nombre = 'etiquetas-'.str_replace('_', '-', $estado).'-'.now(config('chatbot.zona_horaria'))->format('Y-m-d').'.pdf';
 
-        return Pdf::loadView('pdf.etiquetas', [
-            'paginas' => $pedidos->map(fn (Venta $v) => $this->etiqueta($v))->chunk(10),
-            'titulo' => $q !== '' ? "Búsqueda «{$q}»" : $titulos[$estado],
-            'tienda' => config('app.name'),
-            'fecha' => now(config('chatbot.zona_horaria'))->locale('es')->isoFormat('D [de] MMMM YYYY, HH:mm'),
-        ])->setPaper('letter')->download($nombre);
+        return $etiquetasPdf->crear(
+            $pedidos->map(fn (Venta $v) => $this->etiqueta($v)),
+            $q !== '' ? "Búsqueda «{$q}»" : $titulos[$estado],
+            config('app.name'),
+            now(config('chatbot.zona_horaria'))->locale('es')->isoFormat('D [de] MMMM YYYY, HH:mm'),
+        )->download($nombre);
     }
 
     public function pedidoVerificar(Request $request, int $id)
@@ -857,7 +857,8 @@ class WhatsappAdminController extends Controller
             'punto' => $v->punto_entrega,
             'total' => $this->dinero($v->monto_total),
             'falta' => $v->estado === 'pendiente' && $v->saldo > 0 && (float) $v->monto_pagado > 0 ? $this->dinero($v->saldo) : null,
-            'nota' => $v->nota_interna ? Str::limit($v->nota_interna, 90) : null,
+            // The label makes its letters smaller to fit it; only a very long note gets cut there.
+            'nota' => $v->nota_interna ? Str::limit($v->nota_interna, 160) : null,
         ];
     }
 
