@@ -136,7 +136,8 @@ class Control
      */
     public function chatsPorResponder(int $limite = 30): \Illuminate\Support\Collection
     {
-        $ultimaDireccion = '(SELECT m.direccion FROM whatsapp_mensajes m WHERE m.id_contacto = whatsapp_contactos.id ORDER BY m.id DESC LIMIT 1)';
+        // The team's notes for the bot are not part of the conversation.
+        $ultimaDireccion = "(SELECT m.direccion FROM whatsapp_mensajes m WHERE m.id_contacto = whatsapp_contactos.id AND m.direccion <> 'interno' ORDER BY m.id DESC LIMIT 1)";
         $ultimoEntrante = "(SELECT MAX(m.id) FROM whatsapp_mensajes m WHERE m.id_contacto = whatsapp_contactos.id AND m.direccion = 'entrante')";
 
         return WhatsappContacto::query()

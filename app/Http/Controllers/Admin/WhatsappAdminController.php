@@ -11,6 +11,7 @@ use App\Models\Venta;
 use App\Models\WhatsappContacto;
 use App\Models\WhatsappMensaje;
 use App\Services\Chatbot\Ajustes;
+use App\Services\Chatbot\AsistenteVentas;
 use App\Services\Chatbot\ClienteConRespaldo;
 use App\Services\Chatbot\Control;
 use App\Services\Chatbot\Mensajeria;
@@ -22,6 +23,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
@@ -365,7 +367,7 @@ class WhatsappAdminController extends Controller
     private function responderAhora(WhatsappContacto $contacto, string $prefijo)
     {
         $motivo = $this->control->motivoParaNoResponder($contacto->fresh(), true);
-        $ultimo = $contacto->mensajes()->latest('id')->first();
+        $ultimo = $contacto->conversacion()->latest('id')->first();
 
         if ($motivo !== null) {
             return back()->with('status', trim($prefijo.' El bot no responderá ahora: '.$motivo));
@@ -527,6 +529,232 @@ class WhatsappAdminController extends Controller
         Venta::findOrFail($id)->update(['nota_interna' => filled($datos['nota'] ?? null) ? trim($datos['nota']) : null]);
 
         return back()->with('status', "Nota del pedido #{$id} guardada.");
+    }
+
+    // ── Notes for the bot, and orders made or fixed by hand ─────────────────
+
+    /**
+     * A note only the bot reads ("the necklace in the screenshot costs 35"). With "responder", the bot
+     * takes the chat back and acts on it now, even if the customer wrote nothing new.
+     */
+    public function notaParaBot(Request $request, int $id)
+    {
+        $contacto = WhatsappContacto::findOrFail($id);
+        $datos = $request->validate(['texto' => 'required|string|max:1000', 'responder' => 'nullable|boolean'], [
+            'texto.required' => 'Escribe la indicación para el bot.',
+            'texto.max' => 'La indicación puede tener hasta 1000 letras.',
+        ]);
+
+        $nota = $this->mensajeria->notaParaBot($contacto, trim($datos['texto']), $request->user()->id);
+        $aviso = $request->boolean('responder')
+            ? $this->responderPorNota($contacto)
+            : 'Indicación guardada. El bot la tendrá en cuenta la próxima vez que responda este chat.';
+
+        return response()->json(['mensaje' => $this->fichaMensaje($nota->fresh(['admin:id,nombre', 'respondeA'])), 'aviso' => $aviso]);
+    }
+
+    private function responderPorNota(WhatsappContacto $contacto): string
+    {
+        if (! $contacto->ventana_abierta) {
+            return 'Indicación guardada. El bot no puede escribirle ahora porque pasaron más de 24 horas desde el último mensaje del cliente: la usará cuando vuelva a escribir.';
+        }
+        if (! $contacto->mensajes()->where('direccion', 'entrante')->exists()) {
+            return 'Indicación guardada. El bot la usará cuando el cliente escriba.';
+        }
+
+        $contacto->update(['modo' => 'bot', 'motivo_humano' => null, 'aprobacion' => 'aprobado']);
+        $motivo = $this->control->motivoParaNoResponder($contacto->fresh(), true);
+        if ($motivo !== null) {
+            return 'Indicación guardada, pero el bot no responderá ahora: '.$motivo;
+        }
+
+        ResponderWhatsapp::dispatch($contacto->id, true, null, true, true)->afterResponse();
+
+        return 'Indicación guardada. El bot vuelve a atender este chat y ya está respondiendo con ella.';
+    }
+
+    /** The customer's screenshots in this chat, to pick the products of an order. */
+    public function capturas(int $id)
+    {
+        $contacto = WhatsappContacto::findOrFail($id);
+        $ventas = $contacto->ventas()->where('estado', '!=', 'cancelado')->get(['id', 'items_live', 'url_comprobante', 'pagos']);
+        $enPedido = [];
+        $comprobantes = [];
+        foreach ($ventas as $v) {
+            foreach ($v->items_live ?? [] as $item) {
+                if (filled($item['imagen'] ?? null)) {
+                    $enPedido[$item['imagen']] = $v->id;
+                }
+            }
+            foreach ([$v->url_comprobante, ...array_column($v->pagos ?? [], 'comprobante')] as $ruta) {
+                if (filled($ruta)) {
+                    $comprobantes[$ruta] = $v->id;
+                }
+            }
+        }
+
+        $capturas = $contacto->mensajes()->where('direccion', 'entrante')->where('tipo', 'imagen')->whereNotNull('url_media')
+            ->latest('id')->limit(40)->get()
+            ->map(fn (WhatsappMensaje $m) => [
+                'id' => $m->id,
+                'url' => $m->url_publica,
+                'texto' => $m->texto,
+                'fecha' => $m->created_at?->toIso8601String(),
+                'en_pedido' => $enPedido[$m->url_media] ?? null,
+                'comprobante_de' => $comprobantes[$m->url_media] ?? null,
+            ]);
+
+        return response()->json(['capturas' => $capturas]);
+    }
+
+    /** The AI reads the chat and fills the order form; a person checks it before creating the order. */
+    public function armarPedido(int $id, AsistenteVentas $asistente)
+    {
+        $contacto = WhatsappContacto::findOrFail($id);
+        try {
+            $productos = $asistente->proponerPedido($contacto);
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        } catch (Throwable $e) {
+            Log::error('Chatbot: no pudo armar el pedido', ['contacto' => $contacto->id, 'error' => $e->getMessage()]);
+
+            return response()->json(['error' => 'La IA no pudo armar el pedido ahora. Intenta de nuevo o llénalo a mano.'], 422);
+        }
+
+        if ($productos === []) {
+            return response()->json(['error' => 'La IA no encontró productos para un pedido en este chat.'], 422);
+        }
+
+        return response()->json(['productos' => $productos]);
+    }
+
+    /** A new order made by hand from the chat, and optionally its payment QR sent right away. */
+    public function pedidoCrear(Request $request, int $id)
+    {
+        $contacto = WhatsappContacto::findOrFail($id);
+        $datos = $this->validarPedido($request, true);
+
+        try {
+            $venta = $this->pedidos->crearPedido($contacto, $this->productosDe($datos), $datos['nombre_entrega'] ?? null, $datos['punto_entrega'] ?? null);
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        $aviso = "Pedido #{$venta->id} creado por ".$this->dinero($venta->monto_total).'.';
+        if ($request->boolean('enviar_qr')) {
+            $aviso .= ' '.$this->enviarQrManual($venta, $request->user()->id);
+        }
+
+        return response()->json(['pedido' => $venta->id, 'aviso' => $aviso]);
+    }
+
+    /** Fixes an order: products, prices and screenshots (while it waits for payment), name and pickup point. */
+    public function pedidoEditar(Request $request, int $id)
+    {
+        $venta = Venta::with(['qr', 'contactoWhatsapp'])->findOrFail($id);
+        $datos = $this->validarPedido($request, false);
+
+        try {
+            $cambioTotal = $this->pedidos->editarPedido($venta, isset($datos['productos']) ? $this->productosDe($datos) : null,
+                $datos['nombre_entrega'] ?? null, $datos['punto_entrega'] ?? null);
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        $venta->refresh();
+        $aviso = "Pedido #{$id} guardado".($cambioTotal ? ': ahora el total es '.$this->dinero($venta->monto_total) : '').'.';
+        if ($cambioTotal && $venta->estado === 'pendiente') {
+            $aviso .= $request->boolean('enviar_qr')
+                ? ' '.$this->enviarQrManual($venta, $request->user()->id)
+                : ' Todavía no se le envió el QR del nuevo total.';
+        }
+
+        return response()->json(['pedido' => $venta->id, 'aviso' => $aviso]);
+    }
+
+    /** The order the bot could not register is dismissed. */
+    public function descartarPedidoPorRevisar(int $id)
+    {
+        WhatsappContacto::findOrFail($id)->update(['pedido_por_revisar' => null]);
+
+        return response()->json(['ok' => true]);
+    }
+
+    private function validarPedido(Request $request, bool $conProductos): array
+    {
+        $maximo = max(1, (int) config('chatbot.live.cantidad_maxima'));
+
+        return $request->validate([
+            'productos' => ($conProductos ? 'required' : 'nullable').'|array|min:1|max:20',
+            'productos.*.descripcion' => 'nullable|string|max:120',
+            'productos.*.precio' => 'required|numeric|min:0.01|max:100000',
+            'productos.*.cantidad' => "required|integer|min:1|max:{$maximo}",
+            'productos.*.imagen' => 'nullable|integer',
+            'nombre_entrega' => 'nullable|string|max:150',
+            'punto_entrega' => 'nullable|string|max:255',
+            'enviar_qr' => 'nullable|boolean',
+        ], [
+            'productos.required' => 'Agrega al menos un producto.',
+            'productos.min' => 'Agrega al menos un producto.',
+            'productos.max' => 'Un pedido puede tener hasta 20 productos.',
+            'productos.*.precio.required' => 'Falta el precio de un producto.',
+            'productos.*.precio.numeric' => 'Cada precio tiene que ser un número, por ejemplo 35 o 35.50.',
+            'productos.*.precio.min' => 'Cada precio tiene que ser mayor a 0.',
+            'productos.*.cantidad.*' => "La cantidad de cada producto va de 1 a {$maximo}.",
+        ]);
+    }
+
+    private function productosDe(array $datos): array
+    {
+        return collect($datos['productos'] ?? [])->map(fn ($p) => [
+            'descripcion' => trim((string) ($p['descripcion'] ?? '')) ?: 'Producto del live',
+            'precio' => $p['precio'],
+            'cantidad' => (int) $p['cantidad'],
+            'imagen' => $p['imagen'] ?? null,
+        ])->all();
+    }
+
+    private function enviarQrManual(Venta $venta, int $idAdmin): string
+    {
+        if (! $venta->contactoWhatsapp?->ventana_abierta) {
+            return 'No se le envió el QR: pasaron más de 24 horas desde su último mensaje.';
+        }
+
+        return match ($this->pedidos->enviarQrDelPedido($venta, 'humano', $idAdmin)) {
+            'exacto' => 'Se le envió el QR de '.$this->dinero($venta->saldo).'.',
+            'libre' => 'Se le envió el QR de monto libre, con el total ('.$this->dinero($venta->saldo).') en el texto.',
+            'fallido' => 'WhatsApp no dejó enviar el QR: intenta de nuevo desde Pedidos.',
+            default => 'No hay un QR de '.$this->dinero($venta->saldo).' ni de monto libre: súbelo desde Pedidos para enviárselo.',
+        };
+    }
+
+    /** What the order form needs to fix an order, with each screenshot's message, so it can be kept or changed. */
+    private function edicionPedido(Venta $v): array
+    {
+        $items = collect($v->items_live ?? []);
+        $rutas = $items->pluck('imagen')->filter()->unique()->values();
+        $mensajes = $rutas->isEmpty() || ! $v->id_contacto_whatsapp ? collect()
+            : WhatsappMensaje::where('id_contacto', $v->id_contacto_whatsapp)->where('direccion', 'entrante')->whereIn('url_media', $rutas)->pluck('id', 'url_media');
+
+        return [
+            'id' => $v->id,
+            'id_contacto' => $v->id_contacto_whatsapp,
+            'estado' => $v->estado,
+            'total' => (float) $v->monto_total,
+            'pagado' => (float) $v->monto_pagado,
+            'tiene_qr' => (bool) $v->id_qr,
+            'nombre_entrega' => $v->nombre_entrega,
+            'punto_entrega' => $v->punto_entrega,
+            // Products can change only while the order waits for payment.
+            'productos_editables' => $v->estado === 'pendiente' && $v->id_contacto_whatsapp !== null,
+            'productos' => $items->map(fn ($i) => [
+                'descripcion' => $i['descripcion'] ?? '',
+                'cantidad' => (int) ($i['cantidad'] ?? 1),
+                'precio' => (float) ($i['precio'] ?? 0),
+                'imagen' => $mensajes[$i['imagen'] ?? ''] ?? null,
+                'url' => filled($i['imagen'] ?? null) ? Storage::disk('public')->url($i['imagen']) : null,
+            ])->values()->all(),
+        ];
     }
 
     private function pedirResto(Venta $venta, string $antes = ''): RedirectResponse
@@ -802,7 +1030,7 @@ class WhatsappAdminController extends Controller
                 ->orWhere('nombre_perfil', 'like', "%{$q}%")
                 ->when(strlen($digitos) >= 3, fn ($w) => $w->orWhere('wa_id', 'like', "%{$digitos}%"))))
             ->withCount(['ventas as pedidos_pendientes' => fn ($v) => $v->where('estado', 'pendiente')])
-            ->addSelect(['ultimo_id' => WhatsappMensaje::selectRaw('MAX(id)')->whereColumn('id_contacto', 'whatsapp_contactos.id')])
+            ->addSelect(['ultimo_id' => WhatsappMensaje::selectRaw('MAX(id)')->whereColumn('id_contacto', 'whatsapp_contactos.id')->where('direccion', '!=', WhatsappMensaje::INTERNO)])
             ->orderByRaw('fijado_at IS NULL')
             ->orderByDesc('fijado_at')
             ->orderByDesc('ultimo_mensaje_at')
@@ -960,13 +1188,14 @@ class WhatsappAdminController extends Controller
         $fresco = $contacto->fresh();
 
         return [
-            'contacto' => $fresco->only(['id', 'wa_id', 'nombre', 'nombre_perfil', 'notas', 'modo', 'aprobacion', 'motivo_humano', 'nombre_visible', 'ventana_abierta', 'ultimo_entrante_at'])
+            'contacto' => $fresco->only(['id', 'wa_id', 'nombre', 'nombre_perfil', 'notas', 'modo', 'aprobacion', 'motivo_humano', 'nombre_visible', 'ventana_abierta', 'ultimo_entrante_at', 'pedido_por_revisar'])
                 + ['archivado' => $fresco->archivado_at !== null, 'fijado' => $fresco->fijado_at !== null, 'total_mensajes' => $contacto->mensajes()->count()],
             // Why the bot would not answer this chat on its own right now (null: it would).
             'pausa_bot' => $this->control->motivoParaNoResponder($fresco),
             'mensajes' => $mensajes->map(fn ($m) => $this->fichaMensaje($m))->values()->all(),
             'hay_anteriores' => $despues > 0 ? null : ($primero !== null && $contacto->mensajes()->where('id', '<', $primero)->exists()),
-            'pedidos' => $contacto->ventas()->latest('id')->limit(5)->get(['id', 'estado', 'monto_total', 'monto_pagado', 'id_qr', 'created_at']),
+            'pedidos' => $contacto->ventas()->latest('id')->limit(5)->get()
+                ->map(fn (Venta $v) => $v->only(['id', 'estado', 'monto_total', 'monto_pagado', 'id_qr', 'created_at']) + ['edicion' => $this->edicionPedido($v)])->all(),
             'servidor_at' => now()->toIso8601String(),
         ];
     }
@@ -1005,6 +1234,7 @@ class WhatsappAdminController extends Controller
             'verificado_at' => $v->verificado_at?->toIso8601String(),
             'entregado_at' => $v->entregado_at?->toIso8601String(),
             'aviso_ventana_at' => $v->aviso_ventana_at?->toIso8601String(),
+            'edicion' => $this->edicionPedido($v),
             'productos' => $v->detallesVentas->map(fn ($d) => [
                 'nombre' => $d->variante?->producto?->nombre ?? 'Variante '.$d->id_variante,
                 'sku' => $d->variante?->sku,

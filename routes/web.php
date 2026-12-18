@@ -105,6 +105,11 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::post('/chats/{id}/archivar', 'archivar')->name('archivar');
         Route::post('/chats/{id}/fijar', 'fijar')->name('fijar');
         Route::post('/chats/{id}/no-leido', 'noLeido')->name('no-leido');
+        Route::post('/chats/{id}/nota-bot', 'notaParaBot')->name('nota-bot');
+        Route::get('/chats/{id}/capturas', 'capturas')->name('capturas');
+        Route::post('/chats/{id}/armar-pedido', 'armarPedido')->name('armar-pedido');
+        Route::post('/chats/{id}/pedidos', 'pedidoCrear')->name('pedidos.crear');
+        Route::delete('/chats/{id}/pedido-por-revisar', 'descartarPedidoPorRevisar')->name('pedido-por-revisar.descartar');
         Route::delete('/chats/{id}', 'eliminar')->name('eliminar');
         Route::post('/mensajes/{id}/reaccion', 'reaccion')->name('reaccion');
         Route::post('/encendido', 'encendido')->name('encendido');
@@ -123,6 +128,7 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::post('/pedidos/{id}/parcial', 'pedidoParcial')->name('pedidos.parcial');
         Route::post('/pedidos/{id}/pedir-resto', 'pedidoSaldo')->name('pedidos.pedir-resto');
         Route::post('/pedidos/{id}/nota', 'pedidoNota')->name('pedidos.nota');
+        Route::post('/pedidos/{id}/editar', 'pedidoEditar')->name('pedidos.editar');
         Route::post('/pedidos/{id}/cancelar', 'pedidoCancelar')->name('pedidos.cancelar');
         Route::post('/pedidos/{id}/entregado', 'pedidoEntregado')->name('pedidos.entregado');
         Route::post('/pedidos/{id}/qr', 'pedidoQr')->name('pedidos.qr');

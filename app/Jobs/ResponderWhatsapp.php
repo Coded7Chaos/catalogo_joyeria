@@ -25,12 +25,14 @@ class ResponderWhatsapp
      * @param  bool  $manual  a person pressed "Responder con el bot" or "Aprobar"
      * @param  int|null  $esperarTrasMensaje  wait first, and only answer if this is still the customer's last message
      * @param  bool  $bloquear  wait for another reply to this chat to finish (false: skip the chat)
+     * @param  bool  $porNota  a person left a note and asked the bot to act on it now
      */
     public function __construct(
         public int $idContacto,
         public bool $manual = false,
         public ?int $esperarTrasMensaje = null,
         public bool $bloquear = true,
+        public bool $porNota = false,
     ) {
     }
 
@@ -58,7 +60,7 @@ class ResponderWhatsapp
         try {
             $contacto = WhatsappContacto::find($this->idContacto);
             if ($contacto) {
-                $asistente->responder($contacto, $this->manual);
+                $asistente->responder($contacto, $this->manual, $this->porNota);
             }
         } finally {
             $lock->release();

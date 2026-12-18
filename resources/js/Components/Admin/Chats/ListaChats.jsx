@@ -187,6 +187,7 @@ export default function ListaChats({ contactos, resultados, conteos, filtro, vis
                                         </div>
                                         <p className="mt-0.5 line-clamp-2 text-[13px] text-joya-gray">
                                             {r.direccion === 'saliente' && (r.autor === 'bot' ? 'Bot: ' : 'Tú: ')}
+                                            {r.direccion === 'interno' && 'Para el bot: '}
                                             <Resaltado texto={r.texto} buscado={filtro} />
                                         </p>
                                     </Link>

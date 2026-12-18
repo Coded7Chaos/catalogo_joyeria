@@ -10,7 +10,7 @@ class WhatsappContacto extends Model
 
     protected $fillable = [
         'wa_id', 'nombre_perfil', 'nombre', 'notas', 'id_cliente', 'modo', 'aprobacion', 'motivo_humano', 'respondido_hasta',
-        'ultimo_entrante_at', 'ultimo_mensaje_at', 'no_leidos', 'archivado_at', 'fijado_at',
+        'ultimo_entrante_at', 'ultimo_mensaje_at', 'no_leidos', 'archivado_at', 'fijado_at', 'pedido_por_revisar',
     ];
 
     protected $casts = [
@@ -18,6 +18,7 @@ class WhatsappContacto extends Model
         'ultimo_mensaje_at' => 'datetime',
         'archivado_at' => 'datetime',
         'fijado_at' => 'datetime',
+        'pedido_por_revisar' => 'array',
     ];
 
     protected $appends = ['nombre_visible', 'ventana_abierta'];
@@ -25,6 +26,12 @@ class WhatsappContacto extends Model
     public function mensajes()
     {
         return $this->hasMany(WhatsappMensaje::class, 'id_contacto');
+    }
+
+    /** The WhatsApp conversation itself, without the team's notes for the bot. */
+    public function conversacion()
+    {
+        return $this->mensajes()->where('direccion', '!=', WhatsappMensaje::INTERNO);
     }
 
     public function ventas()

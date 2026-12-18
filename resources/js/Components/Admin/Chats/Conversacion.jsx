@@ -4,6 +4,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { boton, botonSuave, dinero, Ventana } from '@/Components/Admin/Whatsapp';
 import Burbuja from './Burbuja';
 import Compositor from './Compositor';
+import EditorPedido, { precioDe } from './EditorPedido';
 import { urlChats } from './ListaChats';
 import { Avatar, Icono, MenuAcciones, Modal } from './Piezas';
 import { dia, mismoDia, useMedia } from './utilidades';
@@ -86,6 +87,79 @@ function NotaDelChat({ contacto, abierto, alCerrar, alGuardar }) {
     );
 }
 
+const EJEMPLOS_PARA_BOT = ['El collar de la captura cuesta 35 Bs', 'El producto se llama Collar Luna dorado', 'Esa foto no es un pedido, solo estaba preguntando', 'Hazle el pedido de 2 aretes de 20 Bs'];
+
+/** A message only the bot reads: data from the live (a price, the product's name) or what to do. */
+function MensajeParaBot({ contacto, abierto, alCerrar, alEnviar }) {
+    const [texto, setTexto] = useState('');
+    const [responder, setResponder] = useState(true);
+    const [enviando, setEnviando] = useState(false);
+    const [error, setError] = useState('');
+    useEffect(() => {
+        if (abierto) {
+            setTexto('');
+            setResponder(true);
+            setError('');
+        }
+    }, [abierto]);
+
+    const enviar = async () => {
+        if (!texto.trim()) return setError('Escribe la indicación para el bot.');
+        setEnviando(true);
+        setError('');
+        try {
+            const { data } = await axios.post(`/admin/whatsapp/chats/${contacto.id}/nota-bot`, { texto: texto.trim(), responder });
+            alEnviar(data);
+            alCerrar();
+        } catch (e) {
+            setError(e.response?.data?.errors?.texto?.[0] ?? 'No se pudo guardar. Revisa tu conexión e intenta de nuevo.');
+        } finally {
+            setEnviando(false);
+        }
+    };
+
+    return (
+        <Modal abierto={abierto} alCerrar={alCerrar} titulo="Mensaje para el bot">
+            <p className="mb-3 text-sm text-joya-gray">
+                Solo lo lee el bot: <strong className="font-medium text-tinta">el cliente no lo ve</strong>. Dale lo que sabes del live (un precio, el nombre del producto) o dile qué hacer.
+            </p>
+            <textarea
+                value={texto}
+                onChange={(e) => setTexto(e.target.value)}
+                onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === 'Enter' && enviar()}
+                rows={3}
+                maxLength={1000}
+                autoFocus
+                className="w-full rounded-xl border-joya-border text-sm focus:border-vino focus:ring-vino/25"
+                placeholder="Ej.: el collar de la captura cuesta 35 Bs"
+            />
+            <div className="mt-2 flex flex-wrap gap-1.5">
+                {EJEMPLOS_PARA_BOT.map((ejemplo) => (
+                    <button key={ejemplo} type="button" onClick={() => setTexto(ejemplo)} className="rounded-full bg-humo px-2.5 py-1 text-xs text-joya-gray hover:text-vino">
+                        {ejemplo}
+                    </button>
+                ))}
+            </div>
+            <label className="mt-4 flex items-start gap-2 text-sm text-tinta">
+                <input type="checkbox" checked={responder} onChange={(e) => setResponder(e.target.checked)} className="mt-0.5 rounded border-joya-border text-vino focus:ring-vino/25" />
+                <span>
+                    Que el bot responda ahora con esto{contacto.modo === 'humano' && ' (vuelve a atender este chat)'}
+                    <span className="block text-xs text-joya-gray">Si no lo marcas, solo lo guarda y lo tiene en cuenta la próxima vez que responda.</span>
+                </span>
+            </label>
+            {error && <p className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+                <button type="button" onClick={alCerrar} className={botonSuave}>
+                    Cancelar
+                </button>
+                <button type="button" disabled={enviando} onClick={enviar} className={boton}>
+                    {enviando ? 'Enviando…' : 'Enviar al bot'}
+                </button>
+            </div>
+        </Modal>
+    );
+}
+
 export default function Conversacion({ inicial, ancla, filtro, vista, acciones, className = '' }) {
     const [datos, setDatos] = useState(inicial);
     const [respondiendo, setRespondiendo] = useState(null);
@@ -97,6 +171,8 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
     const [aviso, setAviso] = useState('');
     const [lejosDelFinal, setLejosDelFinal] = useState(false);
     const [editandoNota, setEditandoNota] = useState(false);
+    const [mensajeBot, setMensajeBot] = useState(false);
+    const [editor, setEditor] = useState(null); // { pedido } to fix an order, { inicial } for a new one
     const pantallaAncha = useMedia('(min-width: 768px)');
     const zona = useRef(null);
     const compositor = useRef(null);
@@ -155,7 +231,7 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
         const ultimo = mensajes.at(-1)?.id ?? 0;
         if (ultimo > ultimoId.current) {
             const llegados = mensajes.filter((m) => m.id > ultimoId.current);
-            const propio = llegados.some((m) => m.direccion === 'saliente' && m.autor === 'humano');
+            const propio = llegados.some((m) => (m.direccion === 'saliente' && m.autor === 'humano') || m.direccion === 'interno');
             if (cercaDelFinal.current || propio) {
                 el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
             } else {
@@ -233,13 +309,24 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
 
     function mostrarAviso(texto) {
         setAviso(texto);
-        setTimeout(() => setAviso((actual) => (actual === texto ? '' : actual)), 3500);
+        setTimeout(() => setAviso((actual) => (actual === texto ? '' : actual)), Math.max(3500, texto.length * 70));
     }
+
+    const descartarPorRevisar = async () => {
+        setDatos((previos) => ({ ...previos, contacto: { ...previos.contacto, pedido_por_revisar: null } }));
+        try {
+            await axios.delete(`/admin/whatsapp/chats/${contacto.id}/pedido-por-revisar`);
+        } catch {
+            mostrarAviso('No se pudo descartar. Intenta de nuevo.');
+        }
+    };
 
     const cambiarModo = (modo) => router.post(`/admin/whatsapp/chats/${contacto.id}/modo`, { modo }, { preserveScroll: true, preserveState: true });
     const cambiarAprobacion = (aprobacion) => router.post(`/admin/whatsapp/chats/${contacto.id}/aprobacion`, { aprobacion }, { preserveScroll: true, preserveState: true });
     const responderConBot = () => router.post(`/admin/whatsapp/chats/${contacto.id}/responder`, {}, { preserveScroll: true, preserveState: true });
-    const esperaRespuesta = contacto.ventana_abierta && mensajes.at(-1)?.direccion === 'entrante';
+    // The team's notes for the bot are not part of the conversation.
+    const esperaRespuesta = contacto.ventana_abierta && mensajes.findLast((m) => m.direccion !== 'interno')?.direccion === 'entrante';
+    const porRevisar = contacto.pedido_por_revisar;
 
     const opcionesBot = [
         contacto.aprobacion === 'aprobado' && esperaRespuesta && { texto: 'Responder con el bot', icono: 'enviar', alHacer: responderConBot },
@@ -293,7 +380,13 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
                     className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-joya-gray hover:bg-humo hover:text-vino"
                     boton={<Icono nombre="mas" className="h-6 w-6" grosor={2.4} />}
                     etiqueta="Opciones del chat"
-                    opciones={[...(pantallaAncha ? [] : opcionesBot), { texto: contacto.notas ? 'Editar nota del chat' : 'Agregar nota al chat', icono: 'nota', alHacer: () => setEditandoNota(true) }, ...acciones({ ...contacto, nombre }, true)]}
+                    opciones={[
+                        ...(pantallaAncha ? [] : opcionesBot),
+                        { texto: 'Mensaje para el bot', icono: 'robot', alHacer: () => setMensajeBot(true) },
+                        { texto: 'Crear pedido', icono: 'bolsa', alHacer: () => setEditor({}) },
+                        { texto: contacto.notas ? 'Editar nota del chat' : 'Agregar nota al chat', icono: 'nota', alHacer: () => setEditandoNota(true) },
+                        ...acciones({ ...contacto, nombre }, true),
+                    ]}
                 />
             </header>
 
@@ -324,19 +417,48 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
                     Atiende una persona: el bot no responde este chat.{contacto.motivo_humano && <> Motivo: {contacto.motivo_humano}</>}
                 </div>
             )}
-            {pedidos?.length > 0 && (
-                <div className="flex shrink-0 gap-2 overflow-x-auto border-b border-joya-border px-4 py-2 text-xs">
-                    {pedidos.map((p) => {
-                        const parcial = p.estado === 'pendiente' && Number(p.monto_pagado) > 0;
-                        return (
-                            <Link key={p.id} href={`/admin/whatsapp/pedidos?q=${p.id}`} className={`shrink-0 rounded-full px-2.5 py-1 hover:text-vino ${parcial ? 'bg-amber-100 text-amber-800' : 'bg-humo text-joya-gray'}`}>
-                                #{p.id} · {dinero(p.monto_total)} · {parcial ? `pago parcial, falta ${dinero(p.monto_total - p.monto_pagado)}` : p.estado}
-                                {p.estado === 'pendiente' && !p.id_qr && ' · sin QR'}
-                            </Link>
-                        );
-                    })}
+            {porRevisar && (
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-orange-200 bg-orange-50 px-4 py-2 text-xs text-orange-900">
+                    <span className="min-w-0 flex-1">
+                        El bot no registró un pedido porque hay que revisarlo ({porRevisar.motivo}):{' '}
+                        {porRevisar.productos.map((p) => `${p.cantidad} × ${p.descripcion} (${dinero(p.precio)})`).join(', ')}.
+                    </span>
+                    <span className="flex items-center gap-3">
+                        <button type="button" onClick={() => setEditor({ inicial: porRevisar.productos })} className={`${boton} px-4 py-1.5 text-xs`}>
+                            Revisar y crear pedido
+                        </button>
+                        <button type="button" onClick={descartarPorRevisar} className="underline underline-offset-4 hover:text-vino">
+                            Descartar
+                        </button>
+                    </span>
                 </div>
             )}
+            <div className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-joya-border px-4 py-2 text-xs">
+                <button type="button" onClick={() => setEditor({})} className="shrink-0 rounded-full border border-dashed border-vino/40 px-2.5 py-1 text-vino hover:bg-rosa/40">
+                    + Crear pedido
+                </button>
+                {pedidos?.map((p) => {
+                    const parcial = p.estado === 'pendiente' && Number(p.monto_pagado) > 0;
+                    return (
+                        <MenuAcciones
+                            key={p.id}
+                            ancla="bottom start"
+                            etiqueta={`Opciones del pedido #${p.id}`}
+                            className={`shrink-0 rounded-full px-2.5 py-1 hover:text-vino ${parcial ? 'bg-amber-100 text-amber-800' : 'bg-humo text-joya-gray'}`}
+                            boton={
+                                <>
+                                    #{p.id} · {dinero(p.monto_total)} · {parcial ? `pago parcial, falta ${dinero(p.monto_total - p.monto_pagado)}` : p.estado}
+                                    {p.estado === 'pendiente' && !p.id_qr && ' · sin QR'}
+                                </>
+                            }
+                            opciones={[
+                                { texto: 'Editar pedido', icono: 'nota', alHacer: () => setEditor({ pedido: p.edicion }), oculto: p.estado === 'cancelado' || !p.edicion },
+                                { texto: 'Ver en Pedidos', icono: 'bolsa', alHacer: () => router.visit(`/admin/whatsapp/pedidos?q=${p.id}`) },
+                            ]}
+                        />
+                    );
+                })}
+            </div>
 
             {contacto.notas && (
                 <button type="button" onClick={() => setEditandoNota(true)} className="flex shrink-0 items-start gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-left text-xs text-amber-900 hover:bg-amber-100/70">
@@ -376,6 +498,7 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
                             alIrACita={irACita}
                             alVerImagen={setVisor}
                             alCopiar={copiar}
+                            alCrearPedido={(captura) => setEditor({ inicial: [{ descripcion: '', precio: precioDe(captura.texto), cantidad: 1, imagen: captura.id, url: captura.url }] })}
                         />
                     </Fragment>
                 ))}
@@ -388,7 +511,7 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
                 </button>
             ) : null}
 
-            {aviso && <div className="pointer-events-none absolute bottom-24 left-1/2 z-30 -translate-x-1/2 rounded-full bg-tinta/90 px-4 py-2 text-xs text-white shadow-lg">{aviso}</div>}
+            {aviso && <div className="pointer-events-none absolute bottom-24 left-1/2 z-30 w-max max-w-[90%] -translate-x-1/2 rounded-2xl bg-tinta/90 px-4 py-2 text-center text-xs text-white shadow-lg">{aviso}</div>}
 
             {contacto.ventana_abierta ? (
                 <Compositor ref={compositor} contacto={contacto} contactoNombre={nombre} respondiendo={respondiendo} alCancelarRespuesta={() => setRespondiendo(null)} alEnviado={(nuevos) => setDatos((previos) => ({ ...previos, mensajes: mezclar(previos.mensajes, nuevos) }))} />
@@ -408,6 +531,29 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
             )}
 
             {visor && <Visor url={visor} alCerrar={() => setVisor(null)} />}
+            <MensajeParaBot
+                contacto={contacto}
+                abierto={mensajeBot}
+                alCerrar={() => setMensajeBot(false)}
+                alEnviar={(respuesta) => {
+                    setDatos((previos) => ({ ...previos, mensajes: mezclar(previos.mensajes, [respuesta.mensaje]) }));
+                    mostrarAviso(respuesta.aviso);
+                    // Taking the chat back changes the banners and buttons.
+                    router.reload({ preserveScroll: true, preserveState: true });
+                }}
+            />
+            <EditorPedido
+                abierto={editor !== null}
+                alCerrar={() => setEditor(null)}
+                idContacto={contacto.id}
+                pedido={editor?.pedido ?? null}
+                inicial={editor?.inicial ?? null}
+                ventanaAbierta={contacto.ventana_abierta}
+                alGuardar={(textoAviso) => {
+                    mostrarAviso(textoAviso);
+                    router.reload({ preserveScroll: true, preserveState: true });
+                }}
+            />
             <NotaDelChat contacto={contacto} abierto={editandoNota} alCerrar={() => setEditandoNota(false)} alGuardar={(notas) => setDatos((previos) => ({ ...previos, contacto: { ...previos.contacto, notas } }))} />
         </section>
     );

@@ -30,49 +30,138 @@ class Pedidos
      */
     public function registrarDelLive(WhatsappContacto $contacto, array $items): array
     {
-        if ($items === []) {
-            throw new InvalidArgumentException('El pedido no tiene productos.');
-        }
+        $lineas = $this->lineas($contacto, $items);
 
-        $lineas = [];
-        foreach ($items as $item) {
-            $lineas[] = $this->lineaDelLive($contacto, (array) $item);
-        }
-        $total = round(collect($lineas)->sum(fn ($l) => $l['precio'] * $l['cantidad']), 2);
-
-        return DB::transaction(function () use ($contacto, $lineas, $total) {
-            $imagenes = array_filter(array_column($lineas, 'imagen'));
-
-            // A product screenshot sent after the QR may have been saved as the receipt by mistake.
-            if ($imagenes !== []) {
-                $contacto->ventas()->where('estado', 'pendiente')->whereIn('url_comprobante', $imagenes)->update(['url_comprobante' => '']);
-            }
+        return DB::transaction(function () use ($contacto, $lineas) {
+            $this->soltarCapturas($contacto, $lineas);
 
             $venta = $this->pedidoAbierto($contacto);
             $antes = $venta ? round((float) $venta->monto_total, 2) : null;
-
-            $datos = [
-                'items_live' => $lineas,
-                'monto_total' => $total,
-                'observaciones' => collect($lineas)->map(fn ($l) => "{$l['cantidad']} × {$l['descripcion']} (".number_format($l['precio'], 2).')')
-                    ->push('WhatsApp: +'.$contacto->wa_id)->implode("\n"),
-            ];
+            $datos = $this->datosDeLineas($contacto, $lineas);
 
             if ($venta) {
                 $venta->update($datos);
             } else {
-                $venta = Venta::create($datos + [
-                    'id_cliente' => $contacto->id_cliente,
-                    'descuento_global' => 0,
-                    'url_comprobante' => '',
-                    'estado' => 'pendiente',
-                    'origen' => 'whatsapp',
-                    'id_contacto_whatsapp' => $contacto->id,
-                ]);
+                $venta = Venta::create($datos + $this->nuevoPedido($contacto));
             }
+            $contacto->update(['pedido_por_revisar' => null]);
 
-            return [$venta, $antes === null || $antes !== $total || ! $venta->id_qr];
+            return [$venta, $antes === null || $antes !== $datos['monto_total'] || ! $venta->id_qr];
         });
+    }
+
+    /**
+     * An order the team creates by hand from the chat: the bot did not take it (the chat is attended by
+     * a person, the price was missing...). It is always a new order, apart from any other.
+     *
+     * @param  array<int, array{descripcion: string, precio: float|int|string, cantidad?: int, imagen?: int|null}>  $items
+     */
+    public function crearPedido(WhatsappContacto $contacto, array $items, ?string $nombre = null, ?string $punto = null): Venta
+    {
+        $lineas = $this->lineas($contacto, $items);
+
+        return DB::transaction(function () use ($contacto, $lineas, $nombre, $punto) {
+            $this->soltarCapturas($contacto, $lineas);
+            $venta = Venta::create($this->datosDeLineas($contacto, $lineas) + $this->entrega($nombre, $punto) + $this->nuevoPedido($contacto));
+            $contacto->update(['pedido_por_revisar' => null]);
+
+            return $venta;
+        });
+    }
+
+    /**
+     * The team fixes an order: its products (only while it waits for payment) and who picks it up where.
+     * $items null keeps the products. Returns whether the total changed, so the customer needs a new QR.
+     */
+    public function editarPedido(Venta $venta, ?array $items, ?string $nombre, ?string $punto): bool
+    {
+        if ($venta->estado === 'cancelado') {
+            throw new InvalidArgumentException('Un pedido cancelado no se puede editar.');
+        }
+
+        $cambios = $this->entrega($nombre, $punto);
+        $lineas = null;
+        if ($items !== null) {
+            $contacto = $venta->contactoWhatsapp;
+            if ($venta->estado !== 'pendiente' || ! $contacto) {
+                throw new InvalidArgumentException('Solo se pueden cambiar los productos de un pedido de WhatsApp que está por cobrar.');
+            }
+            $lineas = $this->lineas($contacto, $items);
+            $cambios += $this->datosDeLineas($contacto, $lineas);
+
+            $pagado = round((float) $venta->monto_pagado, 2);
+            if ($pagado > 0 && $cambios['monto_total'] <= $pagado) {
+                throw new InvalidArgumentException('El total no puede quedar en '.$this->dinero($cambios['monto_total'])
+                    .': ya pagó '.$this->dinero($pagado).'. Si con eso está todo pagado, usa «Dar por pagado así».');
+            }
+        }
+        $cambioTotal = isset($cambios['monto_total']) && $cambios['monto_total'] !== round((float) $venta->monto_total, 2);
+
+        DB::transaction(function () use ($venta, $cambios, $cambioTotal, $lineas) {
+            if ($lineas !== null) {
+                $this->soltarCapturas($venta->contactoWhatsapp, $lineas);
+            }
+            // A QR for the old amount no longer fits: it goes back to the free ones (an open-amount QR still works).
+            if ($cambioTotal && $venta->qr && ! $this->esMontoLibre($venta->qr)) {
+                $this->liberarQr($venta);
+                $cambios['id_qr'] = null;
+            }
+            $venta->update($cambios);
+        });
+
+        return $cambioTotal;
+    }
+
+    /** @return array<int, array{descripcion: string, cantidad: int, precio: float, imagen: ?string}> */
+    private function lineas(WhatsappContacto $contacto, array $items): array
+    {
+        if ($items === []) {
+            throw new InvalidArgumentException('El pedido no tiene productos.');
+        }
+
+        return array_map(fn ($item) => $this->lineaDelLive($contacto, (array) $item), array_values($items));
+    }
+
+    private function datosDeLineas(WhatsappContacto $contacto, array $lineas): array
+    {
+        return [
+            'items_live' => $lineas,
+            'monto_total' => round(collect($lineas)->sum(fn ($l) => $l['precio'] * $l['cantidad']), 2),
+            'observaciones' => collect($lineas)->map(fn ($l) => "{$l['cantidad']} × {$l['descripcion']} (".number_format($l['precio'], 2).')')
+                ->push('WhatsApp: +'.$contacto->wa_id)->implode("\n"),
+        ];
+    }
+
+    private function nuevoPedido(WhatsappContacto $contacto): array
+    {
+        return [
+            'id_cliente' => $contacto->id_cliente,
+            'descuento_global' => 0,
+            'url_comprobante' => '',
+            'estado' => 'pendiente',
+            'origen' => 'whatsapp',
+            'id_contacto_whatsapp' => $contacto->id,
+        ];
+    }
+
+    private function entrega(?string $nombre, ?string $punto): array
+    {
+        $nombre = trim(preg_replace('/\s+/', ' ', (string) $nombre));
+        $punto = trim((string) $punto);
+
+        return [
+            'nombre_entrega' => $nombre === '' ? null : mb_substr($nombre, 0, 150),
+            'punto_entrega' => $punto === '' ? null : mb_substr($punto, 0, 255),
+        ];
+    }
+
+    /** A product screenshot sent after the QR may have been saved as the receipt by mistake. */
+    private function soltarCapturas(WhatsappContacto $contacto, array $lineas): void
+    {
+        $imagenes = array_values(array_filter(array_column($lineas, 'imagen')));
+        if ($imagenes !== []) {
+            $contacto->ventas()->where('estado', 'pendiente')->whereIn('url_comprobante', $imagenes)->update(['url_comprobante' => '']);
+        }
     }
 
     /** The pending order the customer has not paid yet (no receipt, nothing paid), if any. */
@@ -88,7 +177,7 @@ class Pedidos
      * 'exacto' (a QR for that amount), 'libre' (an open-amount QR, the amount goes in the caption),
      * 'sin_qr' (no QR uploaded, the team sends one) or 'fallido' (WhatsApp did not take it).
      */
-    public function enviarQrDelPedido(Venta $venta): string
+    public function enviarQrDelPedido(Venta $venta, string $autor = 'bot', ?int $idAdmin = null): string
     {
         $qr = $this->buscarQr($venta);
         if (! $qr) {
@@ -102,7 +191,7 @@ class Pedidos
             return 'sin_qr';
         }
 
-        if (! $this->enviarQr($venta, $qr)) {
+        if (! $this->enviarQr($venta, $qr, $autor, $idAdmin)) {
             return 'fallido';
         }
 

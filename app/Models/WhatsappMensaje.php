@@ -6,6 +6,12 @@ use Illuminate\Database\Eloquent\Model;
 
 class WhatsappMensaje extends Model
 {
+    /**
+     * A note from the team for the bot (direccion 'interno'): it is never sent to WhatsApp and the
+     * customer never sees it. Its estado is 'pendiente' until the bot reads it, then 'leido'.
+     */
+    public const INTERNO = 'interno';
+
     protected $table = 'whatsapp_mensajes';
 
     protected $fillable = [
