@@ -88,8 +88,13 @@ const Compositor = forwardRef(function Compositor({ contacto, contactoNombre, re
             return lista.filter((x) => x.id !== id);
         });
 
-    useEffect(() => borradores.guardarTexto(contacto.id, texto), [contacto.id, texto]);
-    useEffect(() => borradores.guardarAdjuntos(contacto.id, adjuntos), [contacto.id, adjuntos]);
+    // Braces matter: whatever an effect returns, React calls it as its clean-up.
+    useEffect(() => {
+        borradores.guardarTexto(contacto.id, texto);
+    }, [contacto.id, texto]);
+    useEffect(() => {
+        borradores.guardarAdjuntos(contacto.id, adjuntos);
+    }, [contacto.id, adjuntos]);
 
     // The text box grows with the text, up to a limit.
     useEffect(() => {
