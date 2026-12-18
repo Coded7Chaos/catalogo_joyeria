@@ -6,6 +6,7 @@ use App\Models\QrCobro;
 use App\Models\Variante;
 use App\Models\Venta;
 use App\Models\WhatsappContacto;
+use App\Models\WhatsappMensaje;
 use App\Services\Avisos\Avisos;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -27,7 +28,11 @@ class Pedidos
      * is replaced by the new list; after a receipt, a new order is created.
      *
      * @param  array<int, array{descripcion: string, precio: float|int|string, cantidad?: int, imagen?: int|null}>  $items
-     * @return array{0: Venta, 1: bool} the order, and whether its total changed (a new QR is needed)
+     * The second value says what to do about the QR:
+     * 'enviar' (send one), 'igual' (nothing changed, the customer has it), 'libre' (the total changed, but
+     * the customer's open-amount QR works for any amount) or 'del_chat' (the team already sent a QR in the chat).
+     *
+     * @return array{0: Venta, 1: string}
      */
     public function registrarDelLive(WhatsappContacto $contacto, array $items): array
     {
@@ -47,8 +52,95 @@ class Pedidos
             }
             $contacto->update(['pedido_por_revisar' => null]);
 
-            return [$venta, $antes === null || $antes !== $datos['monto_total'] || ! $venta->id_qr];
+            $qr = match (true) {
+                ! $venta->id_qr && $this->usarQrDelChat($venta) => 'del_chat',
+                ! $venta->id_qr => 'enviar',
+                $antes === $datos['monto_total'] => 'igual',
+                $this->esMontoLibre($venta->qr) => 'libre',
+                default => 'enviar',
+            };
+
+            return [$venta->fresh(['qr']), $qr];
         });
+    }
+
+    /**
+     * The latest payment QR sent in this chat (by the bot or by a person) that no order uses yet, from the
+     * last 3 days: the team sometimes sends it by hand before there is an order.
+     *
+     * @return array{0: WhatsappMensaje, 1: QrCobro}|null
+     */
+    public function qrSueltoDelChat(WhatsappContacto $contacto): ?array
+    {
+        $qrs = QrCobro::all();
+        $ultimo = $contacto->mensajes()->where('direccion', 'saliente')->where('tipo', 'imagen')->where('estado', '!=', 'fallido')
+            ->where('created_at', '>=', now()->subDays(3))->latest('id')->limit(40)->get()
+            ->first(fn (WhatsappMensaje $m) => self::qrDelMensaje($m, $qrs) !== null);
+        if (! $ultimo) {
+            return null;
+        }
+
+        $idVenta = $ultimo->datos['venta'] ?? (preg_match('/Pedido #(\d+)/', (string) $ultimo->texto, $m) ? (int) $m[1] : null);
+        if ($idVenta && Venta::whereKey($idVenta)->where('estado', '!=', 'cancelado')->exists()) {
+            return null;
+        }
+
+        return [$ultimo, self::qrDelMensaje($ultimo, $qrs)];
+    }
+
+    /** The QR in a message the store sent: the QR image itself, or one the team uploaded that is the same file. */
+    public static function qrDelMensaje(WhatsappMensaje $mensaje, $qrs = null): ?QrCobro
+    {
+        if ($mensaje->direccion !== 'saliente' || $mensaje->tipo !== 'imagen') {
+            return null;
+        }
+        $qrs ??= QrCobro::all();
+
+        return isset($mensaje->datos['qr'])
+            ? $qrs->firstWhere('id', (int) $mensaje->datos['qr'])
+            : $qrs->firstWhere('url_imagen', $mensaje->url_media);
+    }
+
+    /**
+     * An order without QR takes the QR the team already sent in the chat, if it fits (open amount, or that
+     * exact amount), so it is not sent again. A receipt the customer sent after that QR goes into the order.
+     * Returns the message of that QR, or null if there was none to use.
+     */
+    public function usarQrDelChat(Venta $venta): ?WhatsappMensaje
+    {
+        $contacto = $venta->contactoWhatsapp;
+        if (! $contacto || $venta->estado !== 'pendiente' || $venta->id_qr || ! ($suelto = $this->qrSueltoDelChat($contacto))) {
+            return null;
+        }
+        [$mensaje, $qr] = $suelto;
+        $sirve = $this->esMontoLibre($qr) || round((float) $qr->monto, 2) === $venta->saldo;
+        $libre = $qr->reutilizable || $qr->estado === 'disponible' || (int) $qr->id_venta === $venta->id;
+        if (! $sirve || ! $libre) {
+            return null;
+        }
+
+        DB::transaction(function () use ($venta, $qr, $mensaje) {
+            $venta->update(['id_qr' => $qr->id]);
+            if (! $qr->reutilizable) {
+                $qr->update(['estado' => 'asignado', 'id_venta' => $venta->id]);
+            }
+            $mensaje->update(['datos' => [...($mensaje->datos ?? []), 'qr' => $qr->id, 'venta' => $venta->id]]);
+        });
+
+        if (blank($venta->url_comprobante)) {
+            $usadas = $contacto->ventas()->get(['items_live', 'url_comprobante', 'pagos'])
+                ->flatMap(fn (Venta $v) => [...array_column($v->items_live ?? [], 'imagen'), $v->url_comprobante, ...array_column($v->pagos ?? [], 'comprobante')])
+                ->filter()->all();
+            $comprobante = $contacto->mensajes()->where('direccion', 'entrante')->where('tipo', 'imagen')->where('id', '>', $mensaje->id)
+                ->whereNotNull('url_media')->orderBy('id')->get()
+                ->first(fn (WhatsappMensaje $m) => ! self::pareceDelLive($m->texto) && ! in_array($m->url_media, $usadas, true));
+            if ($comprobante) {
+                $venta->update(['url_comprobante' => $comprobante->url_media]);
+                app(Avisos::class)->comprobante($venta);
+            }
+        }
+
+        return $mensaje;
     }
 
     /**
@@ -312,6 +404,23 @@ class Pedidos
             ? "{$pedido}. Al pagar con este QR escribe el monto: {$monto}. Luego envíanos la captura del comprobante por aquí."
             : "{$pedido}. Cuando pagues, envíanos la captura del comprobante por aquí.";
         $mensaje = $this->mensajeria->enviarImagen($contacto, $qr->url_imagen, $pie, $autor, $idAdmin);
+        $mensaje->update(['datos' => ['qr' => $qr->id, 'venta' => $venta->id]]);
+
+        return $mensaje->estado !== 'fallido';
+    }
+
+    /**
+     * The order's total changed but the customer already has its open-amount QR: a new image is not
+     * needed, only the new amount to type when paying.
+     */
+    public function avisarNuevoTotal(Venta $venta, string $autor = 'bot', ?int $idAdmin = null): bool
+    {
+        $contacto = $venta->contactoWhatsapp;
+        if (! $contacto || ! $contacto->ventana_abierta) {
+            return false;
+        }
+        $monto = $this->dinero($venta->saldo);
+        $mensaje = $this->mensajeria->enviarTexto($contacto, "Tu pedido #{$venta->id} ahora es de {$monto}. Puedes pagarlo con el mismo QR que te enviamos: al pagar escribe el monto {$monto} y envíanos la captura del comprobante por aquí.", $autor, $idAdmin);
 
         return $mensaje->estado !== 'fallido';
     }
@@ -375,7 +484,11 @@ class Pedidos
      * A person checked the bank and confirms the payment. With $aceptarComoEsta the order counts as
      * paid with what already arrived, and the rest is forgiven.
      */
-    public function verificarPago(Venta $venta, int $idAdmin, bool $aceptarComoEsta = false): void
+    /**
+     * Returns how the customer was told: 'bot' (the bot wrote it reading the chat), 'nada' (the chat already
+     * said it), 'plantilla' (the fixed message went), 'cerrada' (24 hours passed) or 'no' (not asked to).
+     */
+    public function verificarPago(Venta $venta, int $idAdmin, bool $aceptarComoEsta = false, bool $avisar = true): string
     {
         if ($venta->estado !== 'pendiente') {
             throw new InvalidArgumentException('Este pedido ya no está pendiente.');
@@ -405,26 +518,31 @@ class Pedidos
             $venta->update(['estado' => 'pagado', 'verificado_por' => $idAdmin, 'verificado_at' => now()]);
         });
 
-        $contacto = $venta->contactoWhatsapp;
-        $plantilla = Ajustes::get('chatbot_mensaje_pago_confirmado');
-        if ($contacto && $contacto->ventana_abierta && filled($plantilla)) {
-            $this->mensajeria->enviarTexto($contacto, $this->mensajePagoConfirmado($venta, $plantilla), 'humano', $idAdmin);
+        if (! $avisar || ! $venta->contactoWhatsapp) {
+            return 'no';
         }
+
+        return app(AsistenteVentas::class)->avisarPagoVerificado($venta->fresh(['contactoWhatsapp']));
     }
 
     /**
      * {pedido} is the order number; {entrega} is the pickup point and name when the customer already
-     * gave them, or the question for them when not; {nombre} and {punto} are those two alone.
+     * gave them, or the question for them (with the pickup points) when not; {nombre} and {punto} are those
+     * two alone; {puntos} is the store's list of pickup points.
      */
     public function mensajePagoConfirmado(Venta $venta, string $plantilla): string
     {
+        $puntos = trim(Ajustes::get('chatbot_recojo'));
+        $conPuntos = $puntos !== '' && ! str_contains($plantilla, '{puntos}');
         $entrega = filled($venta->nombre_entrega) && filled($venta->punto_entrega)
             ? "Entrega: {$venta->punto_entrega}, a nombre de {$venta->nombre_entrega}. Te escribiremos por aquí cuando esté listo."
-            : '¿En qué punto te gustaría recogerlo? Escríbenos también tu nombre y apellido para la entrega.';
+            : '¿En qué punto te gustaría recogerlo?'.($conPuntos ? " Estos son nuestros puntos de entrega:\n{$puntos}\n\n" : ' ')
+                .'Escríbenos también tu nombre y apellido para la entrega.';
 
         return trim(strtr($plantilla, [
             '{pedido}' => (string) $venta->id,
             '{entrega}' => $entrega,
+            '{puntos}' => $puntos,
             '{nombre}' => (string) ($venta->nombre_entrega ?: $venta->contactoWhatsapp?->nombre_visible),
             '{punto}' => (string) $venta->punto_entrega,
         ]));

@@ -139,6 +139,8 @@ function Cobrar({ p }) {
     const [modo, setModo] = useState(null); // 'verificar' | 'parcial' | 'aceptar'
     const [monto, setMonto] = useState('');
     const [pedirResto, setPedirResto] = useState(false);
+    // If a person is attending the chat, they usually tell the customer themselves.
+    const [avisar, setAvisar] = useState(p.contacto?.atiende !== 'persona');
     const parcial = p.pagado > 0;
     const llega = Number(monto) || 0;
 
@@ -152,7 +154,19 @@ function Cobrar({ p }) {
                           ? `¿Revisaste el comprobante y confirmas que ya llegó el resto (${dinero(p.saldo)})?`
                           : `¿Revisaste el comprobante y confirmas que ${dinero(p.total)} ya llegó a la cuenta?`}
                 </span>
-                <button onClick={() => router.post(`/admin/whatsapp/pedidos/${p.id}/verificar`, { aceptar: modo === 'aceptar' }, mantener)} className={boton}>
+                {p.contacto && (
+                    <label className="flex w-full items-start gap-2 text-sm text-tinta">
+                        <input type="checkbox" checked={avisar} onChange={(e) => setAvisar(e.target.checked)} className="mt-0.5 rounded border-joya-border text-vino focus:ring-vino/25" />
+                        <span>
+                            Avisarle por WhatsApp que su pago está confirmado
+                            <span className="block text-xs text-joya-gray">
+                                El bot lee el chat antes de escribir: si ya se lo dijiste, no le escribe nada, y si falta, le pregunta dónde recoger.
+                                {p.contacto.atiende === 'persona' && ' Ahora tú estás atendiendo este chat.'}
+                            </span>
+                        </span>
+                    </label>
+                )}
+                <button onClick={() => router.post(`/admin/whatsapp/pedidos/${p.id}/verificar`, { aceptar: modo === 'aceptar', avisar }, mantener)} className={boton}>
                     {modo === 'aceptar' ? 'Sí, darlo por pagado' : 'Sí, pago verificado'}
                 </button>
                 <button onClick={() => setModo(null)} className={botonSuave}>

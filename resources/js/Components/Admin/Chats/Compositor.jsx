@@ -109,6 +109,21 @@ const Compositor = forwardRef(function Compositor({ contacto, contactoNombre, re
         return () => clearInterval(timer);
     }, [grabacion]);
 
+    // The store's payment QR, marked as the QR so the order and the bot know the customer has it.
+    const enviarQr = async () => {
+        setEnviando(true);
+        setError('');
+        try {
+            const { data } = await axios.post(`/admin/whatsapp/chats/${contacto.id}/qr`, {}, { headers: { Accept: 'application/json' } });
+            alEnviado(data.mensajes ?? []);
+            if (data.error) setError(data.error);
+        } catch (e) {
+            setError(errorDeRespuesta(e));
+        } finally {
+            setEnviando(false);
+        }
+    };
+
     const enviar = async ({ voz = null, lugar = null } = {}) => {
         const textoLimpio = voz || lugar ? '' : texto.trim();
         const archivos = voz ? [voz] : lugar ? [] : adjuntos;
@@ -270,6 +285,7 @@ const Compositor = forwardRef(function Compositor({ contacto, contactoNombre, re
                                 { texto: 'Documento', icono: 'documento', alHacer: () => abrir('documentos') },
                                 { texto: 'Audio', icono: 'musica', alHacer: () => abrir('audios') },
                                 { texto: 'Ubicación', icono: 'ubicacion', alHacer: () => setUbicacion(true) },
+                                { texto: 'QR de pago', icono: 'qr', alHacer: enviarQr },
                             ]}
                         />
                         <div className="relative flex min-w-0 flex-1 items-end rounded-3xl bg-humo">

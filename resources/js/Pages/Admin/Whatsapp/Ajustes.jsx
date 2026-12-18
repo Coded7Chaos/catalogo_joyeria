@@ -283,7 +283,7 @@ export default function Ajustes({ ajustes, uso, zona, webhook, configuracion, mo
                             />
                         )}
                     </div>
-                    <Campo form={form} clave="chatbot_mensaje_pago_confirmado" etiqueta="Mensaje cuando verificas un pago" filas={3} ayuda="Se envía al presionar Pago verificado. {pedido} = número del pedido. {entrega} = si la clienta ya dio su punto de entrega y su nombre, se los confirma; si no, le pregunta dónde quiere recogerlo y su nombre y apellido. También: {nombre} y {punto}." />
+                    <Campo form={form} clave="chatbot_mensaje_pago_confirmado" etiqueta="Mensaje cuando verificas un pago" filas={3} ayuda="Al presionar Pago verificado (si marcas «Avisarle»), el bot lo usa como base: lee el chat y no repite lo que ya se dijo, y si falta el punto de entrega le muestra los puntos y le pide su nombre. {pedido} = número del pedido. {entrega} = confirma su punto y nombre, o le pregunta dónde recoger con la lista de puntos. {puntos} = la lista de puntos de entrega. También: {nombre} y {punto}." />
                     <button disabled={form.processing} className={boton}>
                         Guardar
                     </button>

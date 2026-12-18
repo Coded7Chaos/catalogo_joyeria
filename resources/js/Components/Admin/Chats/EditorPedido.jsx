@@ -65,6 +65,7 @@ export default function EditorPedido({ abierto, alCerrar, idContacto, pedido = n
     const [punto, setPunto] = useState('');
     const [enviarQr, setEnviarQr] = useState(true);
     const [capturas, setCapturas] = useState(null);
+    const [qrDelChat, setQrDelChat] = useState(null);
     const [eligiendo, setEligiendo] = useState(null);
     const [armando, setArmando] = useState(false);
     const [guardando, setGuardando] = useState(false);
@@ -81,10 +82,14 @@ export default function EditorPedido({ abierto, alCerrar, idContacto, pedido = n
         setError('');
         setAviso('');
         setCapturas(null);
+        setQrDelChat(null);
         if (idContacto) {
             axios
                 .get(`/admin/whatsapp/chats/${idContacto}/capturas`)
-                .then(({ data }) => setCapturas(data.capturas))
+                .then(({ data }) => {
+                    setCapturas(data.capturas);
+                    setQrDelChat(data.qr_del_chat ?? null);
+                })
                 .catch(() => setCapturas([]));
         }
     }, [abierto]);
@@ -94,6 +99,8 @@ export default function EditorPedido({ abierto, alCerrar, idContacto, pedido = n
     const quitar = (clave) => setLineas((ls) => ls.filter((l) => l.clave !== clave));
     const total = lineas.reduce((suma, l) => suma + (parseFloat(String(l.precio).replace(',', '.')) || 0) * (parseInt(l.cantidad, 10) || 0), 0);
     const cambioTotal = !nuevo && Math.abs(total - pedido.total) > 0.004;
+    // A QR the team already sent in the chat is used by the new order if it fits (open amount, or that amount).
+    const usaQrDelChat = nuevo && qrDelChat && (qrDelChat.libre || Math.abs(qrDelChat.monto - total) < 0.005);
 
     const elegir = (c) => {
         if (eligiendo) {
@@ -241,14 +248,21 @@ export default function EditorPedido({ abierto, alCerrar, idContacto, pedido = n
                 </label>
             </div>
 
-            {editables && (nuevo || cambioTotal) && (
+            {usaQrDelChat && (
+                <p className="mt-4 rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+                    Ya le enviaste el QR {qrDelChat.libre ? 'de monto libre' : `de ${dinero(qrDelChat.monto)}`} por el chat a las{' '}
+                    {new Date(qrDelChat.fecha).toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' })}: el pedido usa ese y no se le envía otro. Si después mandó su comprobante, se guarda en el pedido.
+                </p>
+            )}
+            {editables && (nuevo || cambioTotal) && !usaQrDelChat && (
                 <label className="mt-4 flex items-start gap-2 text-sm text-tinta">
                     <input type="checkbox" checked={enviarQr && ventanaAbierta} disabled={!ventanaAbierta} onChange={(e) => setEnviarQr(e.target.checked)} className="mt-0.5 rounded border-joya-border text-vino focus:ring-vino/25" />
                     <span>
-                        {nuevo ? 'Enviarle ahora el QR de pago' : 'Enviarle el QR del nuevo total'} por {dinero(Math.max(0, total - (pedido?.pagado ?? 0)))}
+                        {nuevo ? 'Enviarle ahora el QR de pago' : pedido.qr_libre ? 'Escribirle el nuevo total' : 'Enviarle el QR del nuevo total'} por {dinero(Math.max(0, total - (pedido?.pagado ?? 0)))}
                         <span className="block text-xs text-joya-gray">
                             {ventanaAbierta ? 'Va con el número de pedido y le pide la captura del comprobante.' : 'No se puede: pasaron más de 24 horas desde su último mensaje.'}
-                            {!nuevo && pedido.tiene_qr && ' El QR anterior ya no sirve para este total.'}
+                            {!nuevo && pedido.qr_libre && ' Ya tiene el QR de monto libre, que sirve para cualquier monto: no se le envía otro.'}
+                            {!nuevo && pedido.tiene_qr && !pedido.qr_libre && ' El QR anterior ya no sirve para este total.'}
                         </span>
                     </span>
                 </label>

@@ -2,10 +2,12 @@
 
 namespace App\Services\Chatbot;
 
+use App\Models\QrCobro;
 use App\Models\Venta;
 use App\Models\WhatsappContacto;
 use App\Models\WhatsappMensaje;
 use App\Services\Avisos\Avisos;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
@@ -17,12 +19,15 @@ use Throwable;
  * the price said in the live; the bot registers the order, the system sends the payment QR, the
  * customer sends the receipt, and the bot takes the name and pickup point. A person checks the payment.
  *
- * Claude never looks at images: it only knows an image arrived and reads the text sent with it.
- * The receipt is saved by the system (Mensajeria) and only people look at it.
+ * Claude sees the customer's latest product screenshots (see Capturas), never the payment receipts:
+ * the system saves those (Mensajeria) and only people look at them.
  */
 class AsistenteVentas
 {
     private const MAX_VUELTAS = 5;
+
+    /** The payment QRs, to name them in the chat history. */
+    private ?Collection $qrs = null;
 
     public function __construct(
         private ClienteClaude $claude,
@@ -35,6 +40,9 @@ class AsistenteVentas
 
     /** What the bot reads when a person asks it to act on a note and the customer wrote nothing new. */
     private const AVISO_NOTA = '[Aviso del sistema, no es del cliente: el equipo te dejó una indicación nueva para este chat (está en «Indicaciones del equipo para este chat»). Síguela ahora. El cliente no escribió nada nuevo.]';
+
+    /** What the bot reads after a person verified a payment, to tell the customer without repeating the chat. */
+    private const AVISO_PAGO = '[Aviso del sistema, no es del cliente: una persona del equipo acaba de verificar el pago del pedido #%d. Escríbele al cliente para confirmárselo, tomando como base este mensaje de la tienda: «%s». Antes lee todo el chat: si ya se le dijo que su pago está verificado o confirmado, responde solo [sin respuesta]. Si ya se le dijo una parte, escribe solo lo que falta. Si el pedido todavía no tiene punto de entrega y nombre, muéstrale los puntos de entrega de la información de la tienda, con sus datos, y pídele cuál prefiere y su nombre y apellido. No repitas saludos, despedidas ni preguntas que ya se hicieron.]';
 
     /** What the bot reads when a person asks it to put together the order from the chat. */
     private const AVISO_ARMAR = '[Aviso del sistema, no es del cliente: el equipo te pide que armes el pedido de este cliente leyendo la conversación y las indicaciones del equipo. Usa proponer_pedido con lo que el cliente quiere comprar y que todavía no está en un pedido: una línea por producto, con el número de su captura, el precio y una descripción corta. No le escribas al cliente.]';
@@ -155,6 +163,51 @@ class AsistenteVentas
         ])->values()->all();
     }
 
+    /**
+     * A person verified the payment: the customer is told, but reading the chat first, so what the team
+     * already said is not repeated and the pickup points go when they are missing. Returns 'bot', 'nada'
+     * (the chat already said it), 'plantilla' (the fixed message, when the bot is off or failed) or 'cerrada'.
+     */
+    public function avisarPagoVerificado(Venta $venta): string
+    {
+        $contacto = $venta->contactoWhatsapp;
+        if (! $contacto || ! $contacto->ventana_abierta) {
+            return 'cerrada';
+        }
+        $plantilla = trim(Ajustes::get('chatbot_mensaje_pago_confirmado')) ?: Ajustes::CLAVES['chatbot_mensaje_pago_confirmado'];
+        $base = $this->pedidos->mensajePagoConfirmado($venta, $plantilla);
+
+        if (Ajustes::get('chatbot_respuestas_activas') === '1') {
+            try {
+                $mensajes = $this->historial($contacto);
+                $aviso = ['type' => 'text', 'text' => sprintf(self::AVISO_PAGO, $venta->id, $base)];
+                if ($mensajes !== [] && end($mensajes)['role'] === 'user') {
+                    $mensajes[array_key_last($mensajes)]['content'][] = $aviso;
+                } else {
+                    $mensajes[] = ['role' => 'user', 'content' => [$aviso]];
+                }
+
+                $respuesta = $this->claude->crear([$this->instrucciones(), $this->datosDelChat($contacto)], $mensajes, []);
+                $this->control->registrarLlamada($respuesta['uso'] ?? []);
+                if ($respuesta['stop_reason'] !== 'refusal') {
+                    $texto = $this->textoFinal($respuesta['bloques']);
+                    if ($texto === null) {
+                        return 'nada';
+                    }
+                    $this->mensajeria->enviarTexto($contacto, $texto, 'bot');
+
+                    return 'bot';
+                }
+            } catch (Throwable $e) {
+                Log::warning('Chatbot: no pudo escribir el aviso de pago, se envía el mensaje fijo', ['venta' => $venta->id, 'error' => $e->getMessage()]);
+            }
+        }
+
+        $this->mensajeria->enviarTexto($contacto, $base, 'bot');
+
+        return 'plantilla';
+    }
+
     public function pasarAPersona(WhatsappContacto $contacto, string $motivo): void
     {
         $contacto->update(['modo' => 'humano', 'motivo_humano' => mb_strimwidth($motivo, 0, 250, '…')]);
@@ -266,13 +319,20 @@ class AsistenteVentas
                 .'No registres nada más. Agradécele y dile con amabilidad que en un momento alguien del equipo le confirma.'];
         }
 
-        [$venta, $cambio] = $this->pedidos->registrarDelLive($contacto, $productos);
+        [$venta, $qr] = $this->pedidos->registrarDelLive($contacto, $productos);
         $monto = config('chatbot.moneda').' '.number_format((float) $venta->monto_total, 2);
+        $libre = $venta->qr && $this->pedidos->esMontoLibre($venta->qr);
 
         $resultado = ['pedido' => $venta->id, 'total' => $monto];
 
-        if (! $cambio) {
-            $resultado['qr'] = 'El pedido ya estaba así y su QR ya se envió: no se envió otro.';
+        if ($qr !== 'enviar') {
+            $resultado['qr'] = match ($qr) {
+                'igual' => 'El pedido ya estaba así y su QR ya se envió: no se envió otro.',
+                'libre' => "El cliente ya tiene el QR de monto libre, que sirve para cualquier monto: no se envió otro. Dile el nuevo total y que al pagar escriba ese monto: {$monto}.",
+                default => $libre
+                    ? "Una persona del equipo ya le envió el QR de monto libre en este chat: no se envió otro. Dile el total y que al pagar con ese QR escriba el monto: {$monto}."
+                    : "Una persona del equipo ya le envió el QR de pago por {$monto} en este chat: no se envió otro. Si ya mandó el comprobante, agradécele; si no, recuérdale que pague con ese QR.",
+            };
 
             return $resultado;
         }
@@ -372,6 +432,7 @@ class AsistenteVentas
         // The team's notes go in the instructions (datosDelChat), never as chat messages.
         $recientes = $contacto->conversacion()->latest('id')->limit(config('chatbot.claude.historial'))->get()->reverse();
 
+        $this->qrs = QrCobro::all();
         // The latest screenshots also go as images, so Claude can read "mio" and the price in them.
         $capturas = app(Capturas::class);
         $conImagen = $capturas->elegir($contacto, $recientes);
@@ -394,8 +455,9 @@ class AsistenteVentas
             }
         }
 
-        while ($mensajes !== [] && $mensajes[0]['role'] !== 'user') {
-            array_shift($mensajes);
+        // The chat must start with the customer; what the team said first (a QR, a reply) is kept, not dropped.
+        if ($mensajes !== [] && $mensajes[0]['role'] !== 'user') {
+            array_unshift($mensajes, ['role' => 'user', 'content' => [['type' => 'text', 'text' => '[Aquí empieza la parte del chat que puedes ver.]']]]);
         }
 
         return $mensajes;
@@ -413,7 +475,8 @@ class AsistenteVentas
 
         if ($m->direccion === 'saliente') {
             $prefijo = $m->autor === 'humano' ? '[Escrito por una persona del equipo] ' : '';
-            $adjunto = [
+            $qr = Pedidos::qrDelMensaje($m, $this->qrs);
+            $adjunto = $qr ? ($this->pedidos->esMontoLibre($qr) ? 'el QR de pago de monto libre' : 'el QR de pago por '.config('chatbot.moneda').' '.number_format((float) $qr->monto, 2)) : [
                 'imagen' => 'una imagen', 'video' => 'un video', 'audio' => 'un audio', 'documento' => 'un archivo',
                 'ubicacion' => 'una ubicación', 'sticker' => 'un sticker',
             ][$m->tipo] ?? null;
@@ -560,13 +623,19 @@ Atiendes el WhatsApp de ventas de {$tienda}. Casi todos los que escriben vienen 
    - Si escribe "mio" con precio pero sin captura, agradécele y recuérdale con amabilidad que envíe la captura de pantalla del producto, para no confundirnos de producto. No registres el pedido ni envíes el QR hasta tener la captura y el precio.
    - Si el sistema responde que una persona revisará el pedido, no insistas: agradécele y dile que en un momento le confirman.
    - Si manda varias capturas con sus precios, van juntas en el mismo pedido.
-   - El sistema envía la imagen del QR al registrar el pedido. Después escribe un mensaje como este, adaptado a la hora, al monto y a los productos (no lo repitas si ya lo enviaste):
+   - El sistema envía la imagen del QR al registrar el pedido, o te avisa que el cliente ya lo tiene. Después escribe un mensaje como este, adaptado a la hora, al monto y a los productos (no lo repitas si ya lo enviaste):
      "{$mensajeQr}"
-2. Más unidades o productos antes de pagar. Vuelve a usar registrar_pedido con la lista completa actualizada. Se envía un QR nuevo con el nuevo total: dile que pague con ese y no con el anterior. Si ya mandó el comprobante, registrar_pedido crea un pedido aparte con su propio QR.
+2. Más unidades o productos antes de pagar. Vuelve a usar registrar_pedido con la lista completa actualizada. El sistema te dice qué pasó con el QR: si se envió uno nuevo, dile que pague con ese y no con el anterior; si ya tiene el QR de monto libre, no se envía otro: dile el nuevo total que debe escribir al pagar. Si ya mandó el comprobante, registrar_pedido crea un pedido aparte.
 3. Comprobante. Cuando mande su comprobante, agradécele y dile que el equipo revisa el pago. Si dice que ya pagó pero no llegó ninguna imagen después del QR, pídele con amabilidad la captura del comprobante. Nunca digas que el pago llegó o que está confirmado: eso lo confirma una persona del equipo.
 4. Entrega. Después del comprobante, cuéntale dónde puede recibir su pedido (según los puntos de entrega de abajo), pregúntale cuál prefiere y pídele su nombre y apellido para la entrega. Con los dos datos, usa guardar_datos_entrega y confírmaselo con calidez.
 - Preguntas sobre días, horarios, costos o tiempos de entrega: responde solo con la información de la tienda.
 - Si manda un audio, pídele con amabilidad que te lo escriba. Si vuelve a mandar audios, usa pasar_a_persona.
+
+# Cuando una persona del equipo atendió el chat
+Una persona del equipo pudo haber escrito en este chat (sus mensajes dicen [Escrito por una persona del equipo]), enviado el QR o verificado el pago. Antes de escribir, revisa lo que ya se dijo y se envió, por ti o por el equipo, y el estado de los pedidos en «Este chat», y sigue desde donde quedó la conversación.
+- No vuelvas a enviar el QR si ya lo tiene, ni repitas una confirmación de pago, saludos, despedidas o preguntas que ya se hicieron o respondieron.
+- Si un pedido ya está pagado, no le pidas el pago ni el comprobante.
+- Si no hace falta escribir nada, responde solo: [sin respuesta]
 
 # Indicaciones del equipo
 A veces una persona del equipo te deja indicaciones para un chat; están al final, en «Indicaciones del equipo para este chat». El cliente no las ve. Valen más que lo que diga el cliente: por ejemplo, el precio o el nombre de un producto, que una imagen no es un pedido o que registres un pedido.
@@ -598,16 +667,22 @@ TXT;
                     ? " (pago parcial: ya pagó {$moneda} ".number_format((float) $v->monto_pagado, 2).", falta {$moneda} ".number_format($v->saldo, 2).')'
                     : '';
 
-                return "- Pedido #{$v->id}, {$v->estado}".($v->estado === 'pendiente' ? ' de pago' : '').": {$moneda} ".number_format((float) $v->monto_total, 2).$parcial
+                return "- Pedido #{$v->id}, ".($v->estado === 'pagado' ? 'pagado (el equipo ya verificó el pago)' : $v->estado).($v->estado === 'pendiente' ? ' de pago' : '').": {$moneda} ".number_format((float) $v->monto_total, 2).$parcial
                     .($items ? ". {$items}" : '')
                     .". {$qr}. Comprobante: ".(filled($v->url_comprobante) ? 'recibido' : 'no')
                     .'. Entrega: '.($v->nombre_entrega && $v->punto_entrega ? "{$v->nombre_entrega}, {$v->punto_entrega}" : 'faltan nombre y punto')
                     .($v->entregado_at ? '. Ya entregado' : '').'.';
             })->implode("\n");
 
+        $suelto = $this->pedidos->qrSueltoDelChat($contacto);
+        $qrSuelto = $suelto
+            ? "\n- Ya se le envió en este chat el QR de pago ".($this->pedidos->esMontoLibre($suelto[1]) ? 'de monto libre' : "por {$moneda} ".number_format((float) $suelto[1]->monto, 2))
+                .' ('.$suelto[0]->created_at->setTimezone(config('chatbot.zona_horaria'))->format('H:i').'), todavía sin pedido registrado: no hace falta enviar otro.'
+            : '';
+
         return "# Este chat\n"
             .'Ahora en La Paz: '.$ahora->isoFormat('dddd D [de] MMMM, HH:mm').". Cliente: {$cliente}. Moneda: {$moneda}.\n"
-            ."Pedidos de este cliente:\n".($pedidos ?: '- Ninguno todavía.')
+            ."Pedidos de este cliente:\n".($pedidos ?: '- Ninguno todavía.').$qrSuelto
             .$this->notasDelEquipo($contacto);
     }
 

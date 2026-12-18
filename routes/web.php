@@ -114,6 +114,7 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::post('/chats/{id}/no-leido', 'noLeido')->name('no-leido');
         Route::post('/chats/{id}/nota-bot', 'notaParaBot')->name('nota-bot');
         Route::get('/chats/{id}/capturas', 'capturas')->name('capturas');
+        Route::post('/chats/{id}/qr', 'enviarQrDelChat')->name('chat-qr');
         Route::post('/chats/{id}/armar-pedido', 'armarPedido')->name('armar-pedido');
         Route::post('/chats/{id}/pedidos', 'pedidoCrear')->name('pedidos.crear');
         Route::delete('/chats/{id}/pedido-por-revisar', 'descartarPedidoPorRevisar')->name('pedido-por-revisar.descartar');
