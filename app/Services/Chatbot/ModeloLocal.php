@@ -34,6 +34,9 @@ class ModeloLocal implements ClienteClaude
         return trim((string) Ajustes::get('chatbot_local_modelo')) ?: 'gemma4:e4b';
     }
 
+    /** Tools that need to see an image: the local model gets no images, so it never gets them. */
+    private const SIN_IMAGENES = ['revisar_comprobante'];
+
     public function crear(array $sistema, array $mensajes, array $herramientas): array
     {
         $datos = $this->chat([
@@ -46,7 +49,7 @@ class ModeloLocal implements ClienteClaude
                     'description' => $h['description'] ?? '',
                     'parameters' => $h['inputSchema'] ?? $h['input_schema'] ?? ['type' => 'object', 'properties' => new \stdClass],
                 ],
-            ], $herramientas),
+            ], array_values(array_filter($herramientas, fn (array $h) => ! in_array($h['name'], self::SIN_IMAGENES, true)))),
             'options' => [
                 'num_ctx' => (int) config('chatbot.local.contexto'),
                 'num_predict' => (int) config('chatbot.local.max_tokens'),

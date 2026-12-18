@@ -157,7 +157,11 @@ class WhatsappAdminController extends Controller
             }
             $ruta = $archivo->storeAs('whatsapp/enviados/'.now()->format('Y/m'), Str::uuid().'.'.WhatsappCliente::extension($mime), 'public');
             $nombre = $archivo->getClientOriginalName() ?: basename($ruta);
-            $enviados[] = $this->mensajeria->enviarArchivo($contacto, $ruta, $mime, $nombre, $pie, 'humano', $idAdmin, $voz, $tomarCita());
+            $enviado = $this->mensajeria->enviarArchivo($contacto, $ruta, $mime, $nombre, $pie, 'humano', $idAdmin, $voz, $tomarCita());
+            if ($nuestro === 'imagen' && ($qr = $this->qrConLaMismaImagen($ruta))) {
+                $enviado->update(['datos' => [...($enviado->datos ?? []), 'qr' => $qr->id]]);
+            }
+            $enviados[] = $enviado;
         }
 
         if ($ubicacion) {
@@ -487,14 +491,21 @@ class WhatsappAdminController extends Controller
     {
         $aceptar = $request->boolean('aceptar');
         try {
-            $this->pedidos->verificarPago(Venta::findOrFail($id), $request->user()->id, $aceptar);
+            $aviso = $this->pedidos->verificarPago(Venta::findOrFail($id), $request->user()->id, $aceptar, $request->boolean('avisar', true));
         } catch (InvalidArgumentException $e) {
             return back()->withErrors(['pedido' => $e->getMessage()]);
         }
 
-        return back()->with('status', $aceptar
-            ? "Pedido #{$id} aceptado como pagado con lo que llegó. Se descontó el stock y se avisó al cliente."
-            : "Pago del pedido #{$id} verificado. Se descontó el stock y se avisó al cliente.");
+        $cliente = match ($aviso) {
+            'bot', 'plantilla' => 'Se le escribió al cliente que su pago está confirmado.',
+            'nada' => 'No se le escribió al cliente: en el chat ya se le había dicho.',
+            'cerrada' => 'No se le pudo escribir al cliente: pasaron más de 24 horas desde su último mensaje.',
+            default => 'No se le escribió al cliente.',
+        };
+
+        return back()->with('status', ($aceptar
+            ? "Pedido #{$id} aceptado como pagado con lo que llegó. Se descontó el stock. "
+            : "Pago del pedido #{$id} verificado. Se descontó el stock. ").$cliente);
     }
 
     /** Part of the money arrived. Optionally, the customer is asked right away for the rest. */
@@ -604,7 +615,52 @@ class WhatsappAdminController extends Controller
                 'comprobante_de' => $comprobantes[$m->url_media] ?? null,
             ]);
 
-        return response()->json(['capturas' => $capturas]);
+        $suelto = $this->pedidos->qrSueltoDelChat($contacto);
+
+        return response()->json([
+            'capturas' => $capturas,
+            'qr_del_chat' => $suelto ? [
+                'libre' => $this->pedidos->esMontoLibre($suelto[1]),
+                'monto' => (float) $suelto[1]->monto,
+                'fecha' => $suelto[0]->created_at?->toIso8601String(),
+            ] : null,
+        ]);
+    }
+
+    /**
+     * The "QR de pago" button of the chat: sends the store's QR (the open-amount one, or the one for the
+     * exact amount of the open order). If the customer has an order waiting for its QR, it goes with it.
+     */
+    public function enviarQrDelChat(Request $request, int $id)
+    {
+        $contacto = WhatsappContacto::findOrFail($id);
+        if (! $contacto->ventana_abierta) {
+            return response()->json(['error' => 'Pasaron más de 24 horas desde el último mensaje del cliente. WhatsApp no deja escribirle hasta que vuelva a escribir.'], 422);
+        }
+
+        $venta = $contacto->ventas()->where('estado', 'pendiente')->latest('id')->first();
+        $qr = $venta ? $this->pedidos->buscarQr($venta) : QrCobro::where('monto', 0)->where('estado', 'disponible')->orderByDesc('reutilizable')->orderBy('id')->first();
+        if (! $qr) {
+            return response()->json(['error' => 'No hay un QR de monto libre'.($venta ? ' ni uno de '.$this->dinero($venta->saldo) : '').'. Súbelo en «QR de cobro».'], 422);
+        }
+
+        // A person sending something takes the chat over, as when writing.
+        $contacto->update(['modo' => 'humano', 'motivo_humano' => $contacto->motivo_humano ?: 'Atendido por '.$request->user()->nombre]);
+        $idAdmin = $request->user()->id;
+
+        if ($venta) {
+            $this->pedidos->enviarQr($venta, $qr, 'humano', $idAdmin);
+            $mensaje = $contacto->mensajes()->where('direccion', 'saliente')->latest('id')->first();
+        } else {
+            $mensaje = $this->mensajeria->enviarImagen($contacto, $qr->url_imagen,
+                'Te envío el QR para el pago. Cuando pagues, envíanos la captura del comprobante por aquí.', 'humano', $idAdmin);
+            $mensaje->update(['datos' => ['qr' => $qr->id]]);
+        }
+
+        return response()->json([
+            'mensajes' => [$this->fichaMensaje($mensaje->fresh(['admin:id,nombre', 'respondeA']))],
+            'error' => $mensaje->estado === 'fallido' ? 'WhatsApp no aceptó el QR: '.$mensaje->error : null,
+        ]);
     }
 
     /** The AI reads the chat and fills the order form; a person checks it before creating the order. */
@@ -641,7 +697,11 @@ class WhatsappAdminController extends Controller
         }
 
         $aviso = "Pedido #{$venta->id} creado por ".$this->dinero($venta->monto_total).'.';
-        if ($request->boolean('enviar_qr')) {
+        if ($this->pedidos->usarQrDelChat($venta)) {
+            $venta->refresh();
+            $aviso .= ' Se usó el QR que ya le enviaste por el chat, sin enviarle otro'
+                .(filled($venta->url_comprobante) ? ', y se guardó el comprobante que mandó después.' : '.');
+        } elseif ($request->boolean('enviar_qr')) {
             $aviso .= ' '.$this->enviarQrManual($venta, $request->user()->id);
         }
 
@@ -719,6 +779,12 @@ class WhatsappAdminController extends Controller
         if (! $venta->contactoWhatsapp?->ventana_abierta) {
             return 'No se le envió el QR: pasaron más de 24 horas desde su último mensaje.';
         }
+        // The open-amount QR the customer has works for any total: only the new amount goes.
+        if ($venta->qr && $this->pedidos->esMontoLibre($venta->qr)) {
+            return $this->pedidos->avisarNuevoTotal($venta, 'humano', $idAdmin)
+                ? 'Ya tenía el QR de monto libre: se le escribió el nuevo total ('.$this->dinero($venta->saldo).'), sin enviarle otro QR.'
+                : 'WhatsApp no dejó enviarle el nuevo total: escríbeselo desde el chat.';
+        }
 
         return match ($this->pedidos->enviarQrDelPedido($venta, 'humano', $idAdmin)) {
             'exacto' => 'Se le envió el QR de '.$this->dinero($venta->saldo).'.',
@@ -743,6 +809,7 @@ class WhatsappAdminController extends Controller
             'total' => (float) $v->monto_total,
             'pagado' => (float) $v->monto_pagado,
             'tiene_qr' => (bool) $v->id_qr,
+            'qr_libre' => $v->qr && $this->pedidos->esMontoLibre($v->qr),
             'nombre_entrega' => $v->nombre_entrega,
             'punto_entrega' => $v->punto_entrega,
             // Products can change only while the order waits for payment.
@@ -1005,6 +1072,7 @@ class WhatsappAdminController extends Controller
         $reglas['chatbot_proveedor'] = 'nullable|in:claude,local';
         $reglas['chatbot_respaldo'] = 'nullable|in:0,1';
         $reglas['chatbot_leer_imagenes'] = 'nullable|in:0,1';
+        $reglas['chatbot_leer_comprobantes'] = 'nullable|in:0,1';
         $reglas['chatbot_local_modelo'] = ['nullable', 'max:100', 'regex:/^[\w.\-:\/]+$/'];
 
         $datos = $request->validate($reglas);
@@ -1215,12 +1283,17 @@ class WhatsappAdminController extends Controller
             'nota' => $v->nota_interna,
             'observaciones' => $v->observaciones,
             'comprobante' => $v->url_comprobante ? Storage::disk('public')->url($v->url_comprobante) : null,
+            // What the bot read on this same receipt, as a help for whoever verifies the payment.
+            'lectura' => filled($v->url_comprobante) && ($v->lectura_comprobante['ruta'] ?? null) === $v->url_comprobante
+                ? collect($v->lectura_comprobante)->only(['monto', 'fecha', 'cuadra', 'problemas'])->all()
+                : null,
             'fecha' => $v->created_at?->toIso8601String(),
             'contacto' => $v->contactoWhatsapp ? [
                 'id' => $v->contactoWhatsapp->id,
                 'nombre' => $v->contactoWhatsapp->nombre_visible,
                 'wa_id' => $v->contactoWhatsapp->wa_id,
                 'ultimo_entrante_at' => $v->contactoWhatsapp->ultimo_entrante_at?->toIso8601String(),
+                'atiende' => $v->contactoWhatsapp->modo === 'humano' ? 'persona' : 'bot',
             ] : null,
             'qr' => $v->qr ? ['id' => $v->qr->id, 'url' => $v->qr->url_publica, 'monto' => (float) $v->qr->monto] : null,
             'qrs_disponibles' => QrCobro::where('estado', 'disponible')->whereIn('monto', [$v->saldo, 0])->orderByDesc('monto')
@@ -1270,6 +1343,15 @@ class WhatsappAdminController extends Controller
     }
 
     /** Payment QRs keep their original PNG/JPG format, because WhatsApp does not send WebP images. */
+    /** The payment QR whose image is this same file, when the team sends the QR as a photo. */
+    private function qrConLaMismaImagen(string $ruta): ?QrCobro
+    {
+        $disco = Storage::disk('public');
+        $hash = $disco->exists($ruta) ? hash('sha256', $disco->get($ruta)) : null;
+
+        return $hash ? QrCobro::all()->first(fn (QrCobro $qr) => $disco->exists($qr->url_imagen) && hash('sha256', $disco->get($qr->url_imagen)) === $hash) : null;
+    }
+
     private function guardarQr($archivo): string
     {
         return $archivo->storeAs('qr', Str::uuid().'.'.$archivo->extension(), 'public');

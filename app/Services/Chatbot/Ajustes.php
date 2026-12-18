@@ -41,6 +41,8 @@ class Ajustes
         'chatbot_aviso_ventana' => '1',
         // Claude sees the customer's latest screenshots (to read "mio" and the price).
         'chatbot_leer_imagenes' => '1',
+        // Claude reads the payment receipt and the sale goes on; a person still verifies the payment.
+        'chatbot_leer_comprobantes' => '1',
         // Which model answers (claude | local), and whether the other one answers when it fails.
         'chatbot_proveedor' => 'claude',
         'chatbot_respaldo' => '1',
@@ -53,7 +55,7 @@ class Ajustes
         'chatbot_horario_desde', 'chatbot_horario_hasta', 'chatbot_horario_dias',
         'chatbot_max_respuestas_chat_dia', 'chatbot_max_respuestas_dia',
         'chatbot_aprobar_live', 'chatbot_espera_segundos', 'chatbot_precio_minimo', 'chatbot_precio_maximo',
-        'chatbot_aviso_ventana', 'chatbot_leer_imagenes', 'chatbot_proveedor', 'chatbot_respaldo', 'chatbot_local_modelo',
+        'chatbot_aviso_ventana', 'chatbot_leer_imagenes', 'chatbot_leer_comprobantes', 'chatbot_proveedor', 'chatbot_respaldo', 'chatbot_local_modelo',
     ];
 
     public static function todos(): array

@@ -27,6 +27,7 @@ class Venta extends Model
         'entregado_at',
         'aviso_ventana_at',
         'avisos_ventana',
+        'lectura_comprobante',
     ];
 
     protected $casts = [
@@ -35,6 +36,7 @@ class Venta extends Model
         'aviso_ventana_at' => 'datetime',
         'items_live' => 'array',
         'pagos' => 'array',
+        'lectura_comprobante' => 'array',
         'monto_pagado' => 'decimal:2',
     ];
 

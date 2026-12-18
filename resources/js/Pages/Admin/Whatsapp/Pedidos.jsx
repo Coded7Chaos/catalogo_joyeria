@@ -139,6 +139,8 @@ function Cobrar({ p }) {
     const [modo, setModo] = useState(null); // 'verificar' | 'parcial' | 'aceptar'
     const [monto, setMonto] = useState('');
     const [pedirResto, setPedirResto] = useState(false);
+    // If a person is attending the chat, they usually tell the customer themselves.
+    const [avisar, setAvisar] = useState(p.contacto?.atiende !== 'persona');
     const parcial = p.pagado > 0;
     const llega = Number(monto) || 0;
 
@@ -152,7 +154,19 @@ function Cobrar({ p }) {
                           ? `¿Revisaste el comprobante y confirmas que ya llegó el resto (${dinero(p.saldo)})?`
                           : `¿Revisaste el comprobante y confirmas que ${dinero(p.total)} ya llegó a la cuenta?`}
                 </span>
-                <button onClick={() => router.post(`/admin/whatsapp/pedidos/${p.id}/verificar`, { aceptar: modo === 'aceptar' }, mantener)} className={boton}>
+                {p.contacto && (
+                    <label className="flex w-full items-start gap-2 text-sm text-tinta">
+                        <input type="checkbox" checked={avisar} onChange={(e) => setAvisar(e.target.checked)} className="mt-0.5 rounded border-joya-border text-vino focus:ring-vino/25" />
+                        <span>
+                            Avisarle por WhatsApp que su pago está confirmado
+                            <span className="block text-xs text-joya-gray">
+                                El bot lee el chat antes de escribir: si ya se lo dijiste, no le escribe nada, y si falta, le pregunta dónde recoger.
+                                {p.contacto.atiende === 'persona' && ' Ahora tú estás atendiendo este chat.'}
+                            </span>
+                        </span>
+                    </label>
+                )}
+                <button onClick={() => router.post(`/admin/whatsapp/pedidos/${p.id}/verificar`, { aceptar: modo === 'aceptar', avisar }, mantener)} className={boton}>
                     {modo === 'aceptar' ? 'Sí, darlo por pagado' : 'Sí, pago verificado'}
                 </button>
                 <button onClick={() => setModo(null)} className={botonSuave}>
@@ -339,6 +353,7 @@ function Pedido({ p, alAviso }) {
                         <a href={p.comprobante} target="_blank" rel="noreferrer" className="text-center text-[11px] text-joya-gray" title="Abrir el comprobante en grande">
                             <img src={p.comprobante} alt="Comprobante de pago" className="h-44 w-28 rounded-lg border border-joya-border object-cover object-top" />
                             {p.pagado > 0 ? 'Comprobante nuevo' : 'Comprobante'}
+                            {p.lectura && p.estado === 'pendiente' && <LecturaComprobante lectura={p.lectura} />}
                         </a>
                     ) : (
                         p.estado === 'pendiente' && <div className="grid h-44 w-28 place-items-center rounded-lg border border-dashed border-joya-border p-2 text-center text-[11px] text-joya-gray">{p.pagado > 0 ? 'Sin comprobante del resto' : 'Sin comprobante todavía'}</div>
@@ -421,6 +436,22 @@ function Buscador({ filtro, estado }) {
                 </button>
             )}
         </label>
+    );
+}
+
+/** What the bot read on the receipt: a help, the payment is still checked in the bank. */
+function LecturaComprobante({ lectura }) {
+    const leido = [lectura.monto != null && dinero(lectura.monto), lectura.fecha && lectura.fecha.split('-').reverse().join('/')].filter(Boolean).join(' · ');
+
+    return (
+        <span
+            className={`mt-1 block w-28 rounded-md px-1.5 py-1 text-left text-[10px] leading-snug ${lectura.cuadra ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}
+            title={lectura.cuadra ? 'El bot leyó el comprobante y cuadra con el pedido. Igual revisa en el banco que el pago llegó.' : lectura.problemas.join('; ')}
+        >
+            <strong className="block">{lectura.cuadra ? 'El bot leyó: cuadra' : 'El bot leyó: revisar'}</strong>
+            {leido}
+            {!lectura.cuadra && lectura.problemas.length > 0 && <span className="block">{lectura.problemas.join('; ')}</span>}
+        </span>
     );
 }
 

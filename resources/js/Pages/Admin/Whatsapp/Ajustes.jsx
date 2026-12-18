@@ -119,7 +119,13 @@ function ControlDelBot({ form, zona, configuracion }) {
                 form={form}
                 clave="chatbot_leer_imagenes"
                 etiqueta="El bot lee las capturas"
-                ayuda="Claude ve las últimas capturas del cliente y busca «mio» y el precio. Cuesta poco: cerca de 1 a 3 dólares por cada 1.000 capturas. Los comprobantes nunca se le muestran. Solo funciona con Claude, no con el modelo local."
+                ayuda="Claude ve las últimas capturas del cliente y busca «mio» y el precio. Cuesta poco: cerca de 1 a 3 dólares por cada 1.000 capturas. Solo funciona con Claude, no con el modelo local."
+            />
+            <Interruptor
+                form={form}
+                clave="chatbot_leer_comprobantes"
+                etiqueta="El bot lee los comprobantes y sigue con la venta"
+                ayuda="Claude mira el comprobante: si el monto es lo que falta pagar y la fecha es de hoy o ayer, le pide al cliente el punto de entrega sin esperar. Si algo no cuadra, te pasa el chat. Igual tú verificas el pago en el banco y lo marcas como pagado. Apagado: el bot no ve los comprobantes y solo dice que el equipo los revisa."
             />
             <Interruptor
                 form={form}
@@ -283,7 +289,7 @@ export default function Ajustes({ ajustes, uso, zona, webhook, configuracion, mo
                             />
                         )}
                     </div>
-                    <Campo form={form} clave="chatbot_mensaje_pago_confirmado" etiqueta="Mensaje cuando verificas un pago" filas={3} ayuda="Se envía al presionar Pago verificado. {pedido} = número del pedido. {entrega} = si la clienta ya dio su punto de entrega y su nombre, se los confirma; si no, le pregunta dónde quiere recogerlo y su nombre y apellido. También: {nombre} y {punto}." />
+                    <Campo form={form} clave="chatbot_mensaje_pago_confirmado" etiqueta="Mensaje cuando verificas un pago" filas={3} ayuda="Al presionar Pago verificado (si marcas «Avisarle»), el bot lo usa como base: lee el chat y no repite lo que ya se dijo, y si falta el punto de entrega le muestra los puntos y le pide su nombre. {pedido} = número del pedido. {entrega} = confirma su punto y nombre, o le pregunta dónde recoger con la lista de puntos. {puntos} = la lista de puntos de entrega. También: {nombre} y {punto}." />
                     <button disabled={form.processing} className={boton}>
                         Guardar
                     </button>
