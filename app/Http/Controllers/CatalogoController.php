@@ -147,6 +147,9 @@ class CatalogoController extends Controller
         }
         $migas[] = [$producto->nombre, $producto->url];
 
+        // The SKU is for the team only: it never reaches the customer's browser.
+        $producto->variantes->each->makeHidden('sku');
+
         return Inertia::render('Productos/Show', [
             'producto' => $producto,
             'ruta' => collect($producto->categoria?->ruta() ?? [])->map(fn ($c) => ['categoria' => $c->categoria, 'slug' => $c->slug])->all(),
