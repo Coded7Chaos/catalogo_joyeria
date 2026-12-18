@@ -11,9 +11,9 @@ use Illuminate\Support\Facades\Storage;
 use Throwable;
 
 /**
- * The customer's screenshots that Claude gets to see, so it can read "mio" and the price in them.
- * Switched on and off in the panel (Información del bot). Payment receipts are never sent:
- * a person checks those.
+ * The customer's images that Claude gets to see: product screenshots, to read "mio" and the price, and
+ * payment receipts, to check amount and date and go on with the sale. Each has its own switch in the
+ * panel (Información del bot). A person still verifies every payment.
  */
 class Capturas
 {
@@ -27,26 +27,45 @@ class Capturas
         return Ajustes::get('chatbot_leer_imagenes') === '1';
     }
 
+    /** Only Claude reads receipts: the local model gets no images and could make up an amount. */
+    public static function comprobantesActivos(): bool
+    {
+        return Ajustes::get('chatbot_leer_comprobantes') === '1' && ClienteConRespaldo::proveedor() === 'claude';
+    }
+
+    /** Receipts saved in this customer's orders: image path => order id. */
+    public function comprobantes(WhatsappContacto $contacto): array
+    {
+        $rutas = [];
+        foreach ($contacto->ventas()->get(['id', 'url_comprobante', 'pagos']) as $v) {
+            foreach ([$v->url_comprobante, ...array_column($v->pagos ?? [], 'comprobante')] as $ruta) {
+                if (filled($ruta)) {
+                    $rutas[$ruta] = $v->id;
+                }
+            }
+        }
+
+        return $rutas;
+    }
+
     /**
-     * Ids of the chat's messages whose image goes to Claude: the most recent customer images,
-     * leaving out the ones saved as a payment receipt.
+     * Ids of the chat's messages whose image goes to Claude: the most recent customer images, receipts
+     * only when the bot reads receipts and screenshots only when it reads screenshots.
      *
      * @param  Collection<int, WhatsappMensaje>  $mensajes
      * @return array<int, int>
      */
-    public function elegir(WhatsappContacto $contacto, Collection $mensajes): array
+    public function elegir(WhatsappContacto $contacto, Collection $mensajes, ?array $comprobantes = null): array
     {
-        if (! self::activas()) {
+        [$capturas, $recibos] = [self::activas(), self::comprobantesActivos()];
+        if (! $capturas && ! $recibos) {
             return [];
         }
-
-        $comprobantes = $contacto->ventas()->get(['url_comprobante', 'pagos'])
-            ->flatMap(fn ($v) => [$v->url_comprobante, ...array_column($v->pagos ?? [], 'comprobante')])
-            ->filter()->all();
+        $comprobantes ??= $this->comprobantes($contacto);
 
         return $mensajes
-            ->filter(fn (WhatsappMensaje $m) => $m->direccion === 'entrante' && $m->tipo === 'imagen'
-                && filled($m->url_media) && ! in_array($m->url_media, $comprobantes, true))
+            ->filter(fn (WhatsappMensaje $m) => $m->direccion === 'entrante' && $m->tipo === 'imagen' && filled($m->url_media)
+                && (isset($comprobantes[$m->url_media]) ? $recibos : $capturas))
             ->sortByDesc('id')
             ->take(max(0, (int) config('chatbot.claude.imagenes')))
             ->pluck('id')->all();

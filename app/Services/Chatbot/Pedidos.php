@@ -48,7 +48,7 @@ class Pedidos
             if ($venta) {
                 $venta->update($datos);
             } else {
-                $venta = Venta::create($datos + $this->nuevoPedido($contacto));
+                $venta = Venta::create($datos + $this->entregaPendiente($contacto) + $this->nuevoPedido($contacto));
             }
             $contacto->update(['pedido_por_revisar' => null]);
 
@@ -155,7 +155,8 @@ class Pedidos
 
         return DB::transaction(function () use ($contacto, $lineas, $nombre, $punto) {
             $this->soltarCapturas($contacto, $lineas);
-            $venta = Venta::create($this->datosDeLineas($contacto, $lineas) + $this->entrega($nombre, $punto) + $this->nuevoPedido($contacto));
+            $entrega = array_filter($this->entrega($nombre, $punto));
+            $venta = Venta::create($this->datosDeLineas($contacto, $lineas) + $entrega + $this->entregaPendiente($contacto) + $this->nuevoPedido($contacto));
             $contacto->update(['pedido_por_revisar' => null]);
 
             return $venta;
@@ -237,6 +238,21 @@ class Pedidos
         ];
     }
 
+    /** The name and pickup point the customer gave when there was no order yet; they are used once. */
+    private function entregaPendiente(WhatsappContacto $contacto): array
+    {
+        $pendiente = $contacto->entrega_pendiente;
+        if (! $pendiente) {
+            return [];
+        }
+        $contacto->update(['entrega_pendiente' => null]);
+
+        return array_filter([
+            'nombre_entrega' => $pendiente['nombre'] ?? null,
+            'punto_entrega' => $pendiente['punto'] ?? null,
+        ]);
+    }
+
     private function entrega(?string $nombre, ?string $punto): array
     {
         $nombre = trim(preg_replace('/\s+/', ' ', (string) $nombre));
@@ -291,8 +307,11 @@ class Pedidos
         return $this->esMontoLibre($qr) ? 'libre' : 'exacto';
     }
 
-    /** Name and pickup point for the customer's latest order that is not cancelled. */
-    public function guardarEntrega(WhatsappContacto $contacto, string $nombre, string $punto, ?string $nota = null): Venta
+    /**
+     * Name and pickup point for the customer's latest order that is not cancelled. With no order yet
+     * (the team sent the QR by hand, say), they are kept and go into the next order; returns null then.
+     */
+    public function guardarEntrega(WhatsappContacto $contacto, string $nombre, string $punto, ?string $nota = null): ?Venta
     {
         $nombre = trim(preg_replace('/\s+/', ' ', $nombre));
         $punto = trim($punto);
@@ -302,7 +321,10 @@ class Pedidos
 
         $venta = $contacto->ventas()->whereIn('estado', ['pendiente', 'pagado'])->latest('id')->first();
         if (! $venta) {
-            throw new InvalidArgumentException('Este cliente todavía no tiene un pedido.');
+            $contacto->update(['entrega_pendiente' => ['nombre' => mb_substr($nombre, 0, 150), 'punto' => mb_substr($punto, 0, 255), 'nota' => $nota ? mb_substr($nota, 0, 300) : null]]
+                + (blank($contacto->nombre) ? ['nombre' => mb_substr($nombre, 0, 120)] : []));
+
+            return null;
         }
 
         $venta->update([

@@ -423,7 +423,7 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertStringContainsString('"mio 20"', $sistema[0]);
         $this->assertStringContainsString('Te adjunto el QR para el pago de tu producto', $sistema[0]);
         $this->assertStringContainsString('La Paz', $sistema[1]);
-        $this->assertSame(['registrar_pedido', 'guardar_datos_entrega', 'pasar_a_persona'], array_column($this->claude->llamadas[0]['herramientas'], 'name'));
+        $this->assertSame(['registrar_pedido', 'guardar_datos_entrega', 'revisar_comprobante', 'pasar_a_persona'], array_column($this->claude->llamadas[0]['herramientas'], 'name'));
     }
 
     public function test_a_live_buyer_gets_the_qr_for_the_price_they_wrote(): void
@@ -1104,8 +1104,9 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertCount(4, $this->imagenesEnviadas(count($this->claude->llamadas) - 1));
     }
 
-    public function test_receipts_never_reach_claude_and_the_switch_turns_screenshots_off(): void
+    public function test_receipts_reach_claude_only_with_their_switch_and_the_switch_turns_screenshots_off(): void
     {
+        Ajuste::guardar(['chatbot_leer_comprobantes' => '0']);
         $this->archivo = $this->png(800, 1200);
         $venta = $this->pedidoConQr(30);
 
@@ -1113,6 +1114,8 @@ class ChatbotWhatsappTest extends TestCase
 
         $this->assertNotSame('', (string) $venta->fresh()->url_comprobante);
         $this->assertSame([], $this->imagenesEnviadas(0));
+        $this->assertNotContains('revisar_comprobante', array_column($this->claude->llamadas[0]['herramientas'], 'name'));
+        $this->assertStringContainsString('dile que el equipo revisa el pago', $this->claude->llamadas[0]['sistema'][0]);
 
         $this->webhook([$this->imagen('wamid.2', 'mio 35')]);
         $this->assertCount(1, $this->imagenesEnviadas(1));
@@ -1137,6 +1140,130 @@ class ChatbotWhatsappTest extends TestCase
     {
         return collect($this->claude->llamadas[$llamada]['mensajes'])->flatMap(fn ($m) => is_array($m['content']) ? $m['content'] : [])
             ->filter(fn ($b) => is_array($b) && ($b['type'] ?? '') === 'image')->values()->all();
+    }
+
+    // ── El bot lee el comprobante y sigue con la venta ──────────────────
+
+    /** The bot's reading of the receipt, sent as revisar_comprobante for the latest customer image. */
+    private function leeElComprobante(array $lectura): \Closure
+    {
+        return fn () => FakeClaude::herramienta('revisar_comprobante', ['imagen' => WhatsappMensaje::where('tipo', 'imagen')->latest('id')->value('id')] + $lectura);
+    }
+
+    public function test_the_bot_reads_a_matching_receipt_and_goes_on_with_the_delivery(): void
+    {
+        $this->archivo = $this->png(800, 1200);
+        $venta = $this->pedidoConQr(30);
+        $this->claude->respuestas = [
+            $this->leeElComprobante(['es_comprobante' => true, 'monto' => 30, 'fecha' => now('America/La_Paz')->toDateString()]),
+            FakeClaude::texto('¡Gracias caserita! Recibimos tu comprobante. ¿En qué punto quieres recoger tu pedido y a nombre de quién?'),
+        ];
+
+        $this->webhook([$this->imagen('wamid.1')]);
+
+        // Claude saw the receipt and knew which order it belongs to.
+        $this->assertCount(1, $this->imagenesEnviadas(0));
+        $this->assertStringContainsString("guardada como comprobante del pedido #{$venta->id}", json_encode($this->claude->llamadas[0]['mensajes'], JSON_UNESCAPED_UNICODE));
+        $this->assertStringContainsString('revisar_comprobante', $this->claude->llamadas[0]['sistema'][0]);
+
+        $resultado = $this->resultadoHerramienta(1);
+        $this->assertFalse($resultado['error']);
+        $this->assertStringContainsString('cuadra', $resultado['datos']['resultado']);
+        $this->assertStringContainsString('Sigue ahora con la entrega', $resultado['datos']['resultado']);
+
+        // The sale goes on: the bot still attends, the payment still waits for a person.
+        $contacto = WhatsappContacto::firstOrFail();
+        $this->assertSame('bot', $contacto->modo);
+        $venta->refresh();
+        $this->assertSame('pendiente', $venta->estado);
+        $this->assertTrue($venta->lectura_comprobante['cuadra']);
+        $this->assertSame(30.0, (float) $venta->lectura_comprobante['monto']);
+        $this->assertStringContainsString('¿En qué punto', collect($this->enviosWhatsapp())->last()['text']['body']);
+
+        // The next time, the bot knows it already read it.
+        $this->claude->respuestas = [FakeClaude::texto('Perfecto.')];
+        $this->webhook([$this->texto('Gracias', 'wamid.2')]);
+        $this->assertStringContainsString('ya lo revisaste: cuadra', $this->claude->llamadas[2]['sistema'][1]);
+
+        // The team sees what the bot read, under the receipt.
+        $this->actingAs($this->admin())->get('/admin/whatsapp/pedidos')->assertInertia(fn ($pagina) => $pagina
+            ->where('pedidos.data.0.lectura.cuadra', true)
+            ->where('pedidos.data.0.lectura.monto', 30)
+            ->etc());
+    }
+
+    public function test_a_receipt_that_does_not_match_goes_to_a_person(): void
+    {
+        $this->archivo = $this->png(800, 1200);
+        $venta = $this->pedidoConQr(30);
+        $this->claude->respuestas = [
+            $this->leeElComprobante(['es_comprobante' => true, 'monto' => 20, 'fecha' => now('America/La_Paz')->subDays(5)->toDateString()]),
+            FakeClaude::texto('Gracias caserita, el equipo revisa tu pago en un momento.'),
+        ];
+
+        $this->webhook([$this->imagen('wamid.1')]);
+
+        $resultado = $this->resultadoHerramienta(1)['datos']['resultado'];
+        $this->assertStringContainsString('no cuadra', $resultado);
+        $this->assertStringContainsString('No sigas con la entrega', $resultado);
+
+        $contacto = WhatsappContacto::firstOrFail();
+        $this->assertSame('humano', $contacto->modo);
+        $this->assertStringContainsString("Revisar el comprobante del pedido #{$venta->id}", $contacto->motivo_humano);
+        $this->assertStringContainsString('pagó Bs 20.00 y falta Bs 30.00', $contacto->motivo_humano);
+        $this->assertStringContainsString('no de hoy ni de ayer', $contacto->motivo_humano);
+        $this->assertFalse($venta->fresh()->lectura_comprobante['cuadra']);
+        $this->assertSame('Gracias caserita, el equipo revisa tu pago en un momento.', collect($this->enviosWhatsapp())->last()['text']['body']);
+    }
+
+    public function test_a_qr_or_unreadable_image_is_not_taken_as_a_payment(): void
+    {
+        $this->archivo = $this->png(800, 1200);
+        $venta = $this->pedidoConQr(30);
+        $this->claude->respuestas = [$this->leeElComprobante(['es_comprobante' => false])];
+
+        $this->webhook([$this->imagen('wamid.1')]);
+
+        $this->assertStringContainsString('no parece un comprobante de pago', WhatsappContacto::firstOrFail()->motivo_humano);
+        $this->assertStringContainsString('no se lee el monto', $venta->fresh()->lectura_comprobante['problemas'][1]);
+    }
+
+    public function test_the_local_model_never_gets_the_receipt_tool(): void
+    {
+        Ajuste::guardar(['chatbot_proveedor' => 'local']);
+        $this->assertFalse(\App\Services\Chatbot\Capturas::comprobantesActivos());
+
+        Ajuste::guardar(['chatbot_proveedor' => 'claude']);
+        $this->assertTrue(\App\Services\Chatbot\Capturas::comprobantesActivos());
+    }
+
+    public function test_delivery_data_given_before_there_is_an_order_goes_into_the_order(): void
+    {
+        QrCobro::create(['monto' => 0, 'url_imagen' => 'qr/libre.png', 'reutilizable' => true]);
+        $this->claude->respuestas = [
+            FakeClaude::herramienta('guardar_datos_entrega', ['nombre_completo' => 'Daniela Villanueva', 'punto_entrega' => 'El Ceibo']),
+            FakeClaude::texto('Gracias Daniela, anoté El Ceibo.'),
+        ];
+
+        $this->webhook([$this->texto('Daniela Villanueva, en el Ceibo')]);
+
+        // No order yet: the data is kept and the chat does not go to a person.
+        $contacto = WhatsappContacto::firstOrFail();
+        $this->assertSame('bot', $contacto->modo);
+        $this->assertFalse($this->resultadoHerramienta(1)['error']);
+        $this->assertStringContainsString('usa registrar_pedido', $this->resultadoHerramienta(1)['datos']['guardado']);
+        $this->assertSame('El Ceibo', $contacto->entrega_pendiente['punto']);
+
+        // The order made later (here by the bot) takes it.
+        $this->claude->respuestas = [
+            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Tono 1', 'precio' => 21, 'cantidad' => 1]]]),
+            FakeClaude::texto('Listo.'),
+        ];
+        $this->webhook([$this->texto('mio 21 tono 1', 'wamid.2')]);
+
+        $venta = Venta::firstOrFail();
+        $this->assertSame(['Daniela Villanueva', 'El Ceibo'], [$venta->nombre_entrega, $venta->punto_entrega]);
+        $this->assertNull($contacto->fresh()->entrega_pendiente);
     }
 
     // ── Precio mínimo y avisos al equipo (app instalable) ───────────────

@@ -29,6 +29,9 @@ class AsistenteVentas
     /** The payment QRs, to name them in the chat history. */
     private ?Collection $qrs = null;
 
+    /** The customer's receipts (image path => order id), to name them in the chat history. */
+    private array $comprobantes = [];
+
     public function __construct(
         private ClienteClaude $claude,
         private Mensajeria $mensajeria,
@@ -289,6 +292,7 @@ class AsistenteVentas
             return match ($nombre) {
                 'registrar_pedido' => [$this->registrarPedido($contacto, $entrada), false],
                 'guardar_datos_entrega' => [$this->guardarEntrega($contacto, $entrada), false],
+                'revisar_comprobante' => [$this->revisarComprobante($contacto, $entrada), false],
                 'pasar_a_persona' => [$this->traspasar($contacto, (string) ($entrada['motivo'] ?? 'El cliente necesita a una persona.')), false],
                 default => ['Herramienta desconocida: '.$nombre, true],
             };
@@ -399,7 +403,100 @@ class AsistenteVentas
             $entrada['nota'] ?? null,
         );
 
+        if (! $venta) {
+            return ['guardado' => 'Todavía no hay un pedido registrado: el nombre y el punto quedaron guardados y se pondrán en el pedido apenas se registre. '
+                .'Si el cliente ya dijo qué productos quiere y sus precios, usa registrar_pedido.'];
+        }
+
         return ['pedido' => $venta->id, 'guardado' => 'Nombre y punto de entrega guardados.'];
+    }
+
+    /**
+     * What the bot read on a receipt, checked against the order: amount equal to what is owed, date of
+     * today or yesterday. If it matches the sale goes on (a person verifies the payment later); if not, the
+     * chat goes to a person. What was read is saved on the order, for whoever verifies it.
+     */
+    private function revisarComprobante(WhatsappContacto $contacto, array $entrada): array
+    {
+        $ruta = $contacto->mensajes()->whereKey((int) ($entrada['imagen'] ?? 0))->where('direccion', 'entrante')->where('tipo', 'imagen')->value('url_media');
+        if (blank($ruta)) {
+            throw new InvalidArgumentException('No hay una imagen '.($entrada['imagen'] ?? '').' del cliente en este chat.');
+        }
+
+        $venta = $contacto->ventas()->where('url_comprobante', $ruta)->latest('id')->first()
+            ?? $contacto->ventas()->where('estado', 'pendiente')->where(fn ($q) => $q->whereNull('url_comprobante')->orWhere('url_comprobante', ''))->latest('id')->first();
+        if (! $venta) {
+            return ['resultado' => 'No hay un pedido por cobrar para este comprobante. Si el cliente ya dijo qué productos quiere y sus precios, usa registrar_pedido primero y después revisa el comprobante.'];
+        }
+        if ($venta->estado === 'pagado') {
+            return ['resultado' => "El equipo ya verificó el pago del pedido #{$venta->id}. Sigue con la entrega si falta."];
+        }
+        if ($venta->estado !== 'pendiente') {
+            return ['resultado' => "El pedido #{$venta->id} está cancelado: usa pasar_a_persona."];
+        }
+        if (blank($venta->url_comprobante)) {
+            $venta->update(['url_comprobante' => $ruta]);
+            app(Avisos::class)->comprobante($venta);
+        }
+
+        $moneda = config('chatbot.moneda');
+        $bs = fn ($n) => "{$moneda} ".number_format((float) $n, 2);
+        $hoy = now(config('chatbot.zona_horaria'))->startOfDay();
+        $monto = isset($entrada['monto']) && is_numeric($entrada['monto']) ? round((float) $entrada['monto'], 2) : null;
+        try {
+            $fecha = filled($entrada['fecha'] ?? null) ? \Carbon\Carbon::createFromFormat('!Y-m-d', (string) $entrada['fecha'], config('chatbot.zona_horaria')) : null;
+        } catch (Throwable) {
+            $fecha = null;
+        }
+
+        $problemas = array_values(array_filter([
+            empty($entrada['es_comprobante']) ? 'no parece un comprobante de pago' : null,
+            $monto === null ? 'no se lee el monto' : null,
+            $monto !== null && $monto < $venta->saldo ? 'pagó '.$bs($monto).' y falta '.$bs($venta->saldo) : null,
+            $monto !== null && $monto > $venta->saldo ? 'pagó '.$bs($monto).', más de lo que falta ('.$bs($venta->saldo).')' : null,
+            ! $fecha ? 'no se lee la fecha' : null,
+            $fecha && ($fecha->gt($hoy) || $fecha->lt($hoy->copy()->subDay())) ? 'la fecha del pago es '.$fecha->format('d/m/Y').', no de hoy ni de ayer' : null,
+            filled($entrada['detalle'] ?? null) ? Str::limit(trim((string) $entrada['detalle']), 200) : null,
+        ]));
+
+        $venta->update(['lectura_comprobante' => [
+            'ruta' => $ruta,
+            'monto' => $monto,
+            'fecha' => $fecha?->toDateString(),
+            'cuadra' => $problemas === [],
+            'problemas' => $problemas,
+            'leido_at' => now()->toIso8601String(),
+        ]]);
+
+        if ($problemas !== []) {
+            $this->pasarAPersona($contacto, "Revisar el comprobante del pedido #{$venta->id}: ".implode('; ', $problemas).'.');
+
+            return ['resultado' => 'El comprobante no cuadra ('.implode('; ', $problemas).'). Una persona del equipo lo revisará. '
+                .'Agradécele y dile con amabilidad que el equipo revisa su pago en un momento. No sigas con la entrega ni le digas que su pago está mal.'];
+        }
+
+        $entrega = filled($venta->nombre_entrega) && filled($venta->punto_entrega)
+            ? "Ya tiene punto de entrega ({$venta->punto_entrega}) y nombre ({$venta->nombre_entrega}): confírmaselos."
+            : 'Pregúntale en qué punto quiere recoger su pedido (con los puntos de la información de la tienda) y su nombre y apellido.';
+
+        return ['resultado' => "El comprobante cuadra con el pedido #{$venta->id}: {$bs($monto)}. Agradécele y dile que recibimos su comprobante; "
+            ."el equipo confirma el pago en un momento. Sigue ahora con la entrega, sin esperar: {$entrega} No digas que el pago ya está verificado o confirmado."];
+    }
+
+    /** The receipt as the bot needs to know it: none, received, or already read (and whether it matched). */
+    private function estadoComprobante(Venta $v): string
+    {
+        if (blank($v->url_comprobante)) {
+            return 'no';
+        }
+        $lectura = $v->lectura_comprobante;
+        if (($lectura['ruta'] ?? null) !== $v->url_comprobante) {
+            return 'recibido'.($v->estado === 'pendiente' && Capturas::comprobantesActivos() ? ', todavía no lo revisaste' : '');
+        }
+
+        return $lectura['cuadra']
+            ? 'recibido y ya lo revisaste: cuadra, falta que el equipo verifique el pago'
+            : 'recibido y ya lo revisaste: no cuadra ('.implode('; ', $lectura['problemas'] ?? []).'), lo revisa una persona del equipo';
     }
 
     private function traspasar(WhatsappContacto $contacto, string $motivo): string
@@ -435,7 +532,8 @@ class AsistenteVentas
         $this->qrs = QrCobro::all();
         // The latest screenshots also go as images, so Claude can read "mio" and the price in them.
         $capturas = app(Capturas::class);
-        $conImagen = $capturas->elegir($contacto, $recientes);
+        $this->comprobantes = $capturas->comprobantes($contacto);
+        $conImagen = $capturas->elegir($contacto, $recientes, $this->comprobantes);
 
         $mensajes = [];
         foreach ($recientes as $m) {
@@ -486,7 +584,8 @@ class AsistenteVentas
         }
 
         $contenido = match ($m->tipo) {
-            'imagen' => "[Imagen {$m->id}".($texto ? ", con el texto: {$texto}" : ', sin texto').']',
+            'imagen' => "[Imagen {$m->id}".(isset($this->comprobantes[$m->url_media]) ? ', guardada como comprobante del pedido #'.$this->comprobantes[$m->url_media] : '')
+                .($texto ? ", con el texto: {$texto}" : ', sin texto').']',
             'video' => '[El cliente envió un video. No puedes verlo'.($texto ? ". Texto: {$texto}" : '').']',
             'audio' => '[El cliente envió un audio de voz. No puedes escucharlo.]',
             'sticker' => '[El cliente envió un sticker.]',
@@ -545,6 +644,21 @@ class AsistenteVentas
                     'required' => ['nombre_completo', 'punto_entrega'],
                 ],
             ],
+            ...(Capturas::comprobantesActivos() ? [[
+                'name' => 'revisar_comprobante',
+                'description' => 'Anota lo que ves en el comprobante de pago que mandó el cliente. El sistema lo compara con lo que falta pagar del pedido y te dice si sigues con la entrega o si una persona del equipo lo revisa. No confirma el pago: eso lo hace una persona después.',
+                'inputSchema' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'imagen' => ['type' => 'integer', 'description' => 'Número N de la imagen del comprobante, de "[Imagen N …]".'],
+                        'es_comprobante' => ['type' => 'boolean', 'description' => 'true si es la captura de un pago o transferencia ya hecha; false si es un QR, la foto de un producto u otra cosa.'],
+                        'monto' => ['type' => 'number', 'description' => 'Monto pagado que se lee en el comprobante. Omítelo si no se lee.'],
+                        'fecha' => ['type' => 'string', 'description' => 'Fecha del pago, como AAAA-MM-DD. Omítela si no se lee.'],
+                        'detalle' => ['type' => 'string', 'description' => 'Solo si ves algo raro: pago rechazado o pendiente, imagen editada o recortada, cuenta de destino que no parece de la tienda…'],
+                    ],
+                    'required' => ['imagen', 'es_comprobante'],
+                ],
+            ]] : []),
             [
                 'name' => 'pasar_a_persona',
                 'description' => 'Pasa el chat a una persona del equipo. Úsala ante un reclamo, un problema con un pedido o un pago, si pide hablar con alguien, un descuento o un precio distinto, si no entiendes qué quiere, o si pregunta algo que no está en la información de la tienda.',
@@ -590,14 +704,23 @@ Las imágenes llegan como [Imagen N …] con el texto que el cliente escribió j
 - En una captura del live busca sobre todo "mio" con un precio, o solo el precio: en un comentario, en un cartel o escrito sobre el producto. Si el cliente no escribió el precio pero se lee claro en su captura, usa ese. Si no se lee claro, o hay varios precios y no sabes cuál es el suyo, pregúntale.
 - Si el precio que escribió el cliente no coincide con el que se ve en su captura, no elijas tú: usa pasar_a_persona.
 - Una imagen con "mio" y un precio, o que llega antes del QR, es la captura del producto que quiere.
-- Una imagen que llega después del QR, sin "mio", casi siempre es su comprobante de pago. El sistema la guarda sola en el pedido para que una persona la revise, y no te la muestra. Si igual ves un comprobante o una transferencia, no lo revises ni opines sobre el monto o el pago.
+%COMPROBANTE%
 TXT
             : <<<'TXT'
 # Imágenes
 No ves las imágenes: llegan como [Imagen N …] con el texto que el cliente escribió junto a ellas. N es el número que usan las herramientas.
 - Una imagen con "mio" y un precio, o que llega antes del QR, es la captura del producto que quiere.
-- Una imagen que llega después del QR, sin "mio", casi siempre es su comprobante de pago. El sistema la guarda sola en el pedido para que una persona la revise. Tú no la revisas ni opinas sobre ella.
+%COMPROBANTE%
 TXT;
+        $leeComprobantes = Capturas::comprobantesActivos();
+        $imagenes = str_replace('%COMPROBANTE%', $leeComprobantes
+            ? '- Una imagen que llega después del QR, sin "mio", casi siempre es su comprobante de pago. El sistema la guarda en el pedido (dice «guardada como comprobante del pedido #N») y tú la ves: revísala con revisar_comprobante.'
+            : (Capturas::activas()
+                ? '- Una imagen que llega después del QR, sin "mio", casi siempre es su comprobante de pago. El sistema la guarda sola en el pedido para que una persona la revise, y no te la muestra. Si igual ves un comprobante o una transferencia, no lo revises ni opines sobre el monto o el pago.'
+                : '- Una imagen que llega después del QR, sin "mio", casi siempre es su comprobante de pago. El sistema la guarda sola en el pedido para que una persona la revise. Tú no la revisas ni opinas sobre ella.'), $imagenes);
+        $pasoComprobante = $leeComprobantes
+            ? '3. Comprobante. Cuando mande la captura de su pago, mírala y usa revisar_comprobante con lo que dice: si es un comprobante, el monto y la fecha. Haz lo que te responda el sistema: si cuadra, agradécele y sigue con la entrega (paso 4) sin esperar a que el equipo lo confirme; si no cuadra, una persona del equipo lo revisa. Nunca digas que el pago está verificado o confirmado: eso lo hace una persona del equipo después. Si dice que ya pagó pero no llegó ninguna imagen después del QR, pídele con amabilidad la captura del comprobante.'
+            : '3. Comprobante. Cuando mande su comprobante, agradécele y dile que el equipo revisa el pago. Si dice que ya pagó pero no llegó ninguna imagen después del QR, pídele con amabilidad la captura del comprobante. Nunca digas que el pago llegó o que está confirmado: eso lo confirma una persona del equipo.';
         $sinPrecio = Capturas::activas() ? ' y no se lee en su captura' : '';
 
         return <<<TXT
@@ -626,8 +749,8 @@ Atiendes el WhatsApp de ventas de {$tienda}. Casi todos los que escriben vienen 
    - El sistema envía la imagen del QR al registrar el pedido, o te avisa que el cliente ya lo tiene. Después escribe un mensaje como este, adaptado a la hora, al monto y a los productos (no lo repitas si ya lo enviaste):
      "{$mensajeQr}"
 2. Más unidades o productos antes de pagar. Vuelve a usar registrar_pedido con la lista completa actualizada. El sistema te dice qué pasó con el QR: si se envió uno nuevo, dile que pague con ese y no con el anterior; si ya tiene el QR de monto libre, no se envía otro: dile el nuevo total que debe escribir al pagar. Si ya mandó el comprobante, registrar_pedido crea un pedido aparte.
-3. Comprobante. Cuando mande su comprobante, agradécele y dile que el equipo revisa el pago. Si dice que ya pagó pero no llegó ninguna imagen después del QR, pídele con amabilidad la captura del comprobante. Nunca digas que el pago llegó o que está confirmado: eso lo confirma una persona del equipo.
-4. Entrega. Después del comprobante, cuéntale dónde puede recibir su pedido (según los puntos de entrega de abajo), pregúntale cuál prefiere y pídele su nombre y apellido para la entrega. Con los dos datos, usa guardar_datos_entrega y confírmaselo con calidez.
+{$pasoComprobante}
+4. Entrega. Después del comprobante, sin esperar a que el equipo confirme el pago, cuéntale dónde puede recibir su pedido (según los puntos de entrega de abajo), pregúntale cuál prefiere y pídele su nombre y apellido para la entrega. Con los dos datos, usa guardar_datos_entrega y confírmaselo con calidez.
 - Preguntas sobre días, horarios, costos o tiempos de entrega: responde solo con la información de la tienda.
 - Si manda un audio, pídele con amabilidad que te lo escriba. Si vuelve a mandar audios, usa pasar_a_persona.
 
@@ -669,7 +792,7 @@ TXT;
 
                 return "- Pedido #{$v->id}, ".($v->estado === 'pagado' ? 'pagado (el equipo ya verificó el pago)' : $v->estado).($v->estado === 'pendiente' ? ' de pago' : '').": {$moneda} ".number_format((float) $v->monto_total, 2).$parcial
                     .($items ? ". {$items}" : '')
-                    .". {$qr}. Comprobante: ".(filled($v->url_comprobante) ? 'recibido' : 'no')
+                    .". {$qr}. Comprobante: ".$this->estadoComprobante($v)
                     .'. Entrega: '.($v->nombre_entrega && $v->punto_entrega ? "{$v->nombre_entrega}, {$v->punto_entrega}" : 'faltan nombre y punto')
                     .($v->entregado_at ? '. Ya entregado' : '').'.';
             })->implode("\n");

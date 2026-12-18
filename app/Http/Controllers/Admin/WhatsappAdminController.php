@@ -1072,6 +1072,7 @@ class WhatsappAdminController extends Controller
         $reglas['chatbot_proveedor'] = 'nullable|in:claude,local';
         $reglas['chatbot_respaldo'] = 'nullable|in:0,1';
         $reglas['chatbot_leer_imagenes'] = 'nullable|in:0,1';
+        $reglas['chatbot_leer_comprobantes'] = 'nullable|in:0,1';
         $reglas['chatbot_local_modelo'] = ['nullable', 'max:100', 'regex:/^[\w.\-:\/]+$/'];
 
         $datos = $request->validate($reglas);
@@ -1282,6 +1283,10 @@ class WhatsappAdminController extends Controller
             'nota' => $v->nota_interna,
             'observaciones' => $v->observaciones,
             'comprobante' => $v->url_comprobante ? Storage::disk('public')->url($v->url_comprobante) : null,
+            // What the bot read on this same receipt, as a help for whoever verifies the payment.
+            'lectura' => filled($v->url_comprobante) && ($v->lectura_comprobante['ruta'] ?? null) === $v->url_comprobante
+                ? collect($v->lectura_comprobante)->only(['monto', 'fecha', 'cuadra', 'problemas'])->all()
+                : null,
             'fecha' => $v->created_at?->toIso8601String(),
             'contacto' => $v->contactoWhatsapp ? [
                 'id' => $v->contactoWhatsapp->id,

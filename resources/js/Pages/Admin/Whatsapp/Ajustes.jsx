@@ -119,7 +119,13 @@ function ControlDelBot({ form, zona, configuracion }) {
                 form={form}
                 clave="chatbot_leer_imagenes"
                 etiqueta="El bot lee las capturas"
-                ayuda="Claude ve las últimas capturas del cliente y busca «mio» y el precio. Cuesta poco: cerca de 1 a 3 dólares por cada 1.000 capturas. Los comprobantes nunca se le muestran. Solo funciona con Claude, no con el modelo local."
+                ayuda="Claude ve las últimas capturas del cliente y busca «mio» y el precio. Cuesta poco: cerca de 1 a 3 dólares por cada 1.000 capturas. Solo funciona con Claude, no con el modelo local."
+            />
+            <Interruptor
+                form={form}
+                clave="chatbot_leer_comprobantes"
+                etiqueta="El bot lee los comprobantes y sigue con la venta"
+                ayuda="Claude mira el comprobante: si el monto es lo que falta pagar y la fecha es de hoy o ayer, le pide al cliente el punto de entrega sin esperar. Si algo no cuadra, te pasa el chat. Igual tú verificas el pago en el banco y lo marcas como pagado. Apagado: el bot no ve los comprobantes y solo dice que el equipo los revisa."
             />
             <Interruptor
                 form={form}
