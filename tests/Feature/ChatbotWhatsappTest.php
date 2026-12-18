@@ -421,7 +421,8 @@ class ChatbotWhatsappTest extends TestCase
         $sistema = $this->claude->llamadas[0]['sistema'];
         $this->assertStringContainsString('no lo niegues', $sistema[0]);
         $this->assertStringContainsString('"mio 20"', $sistema[0]);
-        $this->assertStringContainsString('Te adjunto el QR para el pago de tu producto', $sistema[0]);
+        $this->assertStringContainsString('Paga con este QR, por favor', $sistema[0]);
+        $this->assertStringNotContainsString('te enviaremos otro QR', $sistema[0]);
         $this->assertStringContainsString('La Paz', $sistema[1]);
         $this->assertSame(['registrar_pedido', 'guardar_datos_entrega', 'revisar_comprobante', 'pasar_a_persona'], array_column($this->claude->llamadas[0]['herramientas'], 'name'));
     }
@@ -455,10 +456,13 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertSame('Producto del live, plateado', $venta->items_live[0]['descripcion']);
         $this->assertSame('disponible', $qr->fresh()->estado); // reusable
 
-        $this->assertStringContainsString('QR de pago por Bs 20.00', $this->resultadoHerramienta(1)['datos']['qr']);
-        [$imagenQr, $texto] = $this->enviosWhatsapp();
-        $this->assertStringEndsWith('/storage/qr/20.png', $imagenQr['image']['link']);
-        $this->assertStringContainsString('te adjunto el QR', $texto['text']['body']);
+        $this->assertStringContainsString('QR de pago por Bs 20.00 se envía junto con tu respuesta', $this->resultadoHerramienta(1)['datos']['qr']);
+        // One message: the QR image with the bot's reply as its text, not a QR plus a second, repeated message.
+        $envios = $this->enviosWhatsapp();
+        $this->assertCount(1, $envios);
+        $this->assertStringEndsWith('/storage/qr/20.png', $envios[0]['image']['link']);
+        $this->assertSame('Buenas noches caserita, te adjunto el QR para el pago de tu producto.', $envios[0]['image']['caption']);
+        $this->assertSame(['qr' => $qr->id, 'venta' => $venta->id], WhatsappMensaje::where('tipo', 'imagen')->where('direccion', 'saliente')->firstOrFail()->datos);
     }
 
     public function test_without_a_qr_for_that_amount_the_open_amount_qr_goes_with_the_total(): void
@@ -473,10 +477,12 @@ class ChatbotWhatsappTest extends TestCase
         $this->webhook([$this->texto('mio 35')]);
 
         $this->assertSame($libre->id, Venta::firstOrFail()->id_qr);
-        $imagen = collect($this->enviosWhatsapp())->firstWhere('type', 'image');
+        $this->assertCount(1, $this->enviosWhatsapp());
+        $imagen = $this->enviosWhatsapp()[0];
         $this->assertStringEndsWith('/storage/qr/libre.png', $imagen['image']['link']);
-        $this->assertStringContainsString('escribe el monto: Bs 35.00', $imagen['image']['caption']);
+        $this->assertSame('Te envié el QR.', $imagen['image']['caption']);
         $this->assertStringContainsString('monto libre', $this->resultadoHerramienta(1)['datos']['qr']);
+        $this->assertStringContainsString('no digas que le enviarás otro QR', $this->resultadoHerramienta(1)['datos']['qr']);
     }
 
     public function test_an_order_without_any_qr_waits_for_the_team(): void
@@ -528,6 +534,45 @@ class ChatbotWhatsappTest extends TestCase
 
         $this->assertDatabaseCount('ventas', 2);
         $this->assertEquals(15, (float) Venta::latest('id')->first()->monto_total);
+    }
+
+    public function test_a_new_order_reuses_the_open_amount_qr_the_customer_already_has(): void
+    {
+        $libre = QrCobro::create(['monto' => 0, 'url_imagen' => 'qr/libre.png', 'reutilizable' => true]);
+        $this->claude->respuestas = [
+            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Tono 2', 'precio' => 20, 'cantidad' => 1]]]),
+            FakeClaude::texto('Listo caserita, el total es Bs 20. Paga con este QR, por favor.'),
+        ];
+        $this->webhook([$this->texto('mio 20')]);
+        Venta::firstOrFail()->update(['url_comprobante' => 'whatsapp/comprobante.jpg']); // she paid the first one
+
+        $this->claude->respuestas = [
+            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Tono 4', 'precio' => 20, 'cantidad' => 1]]]),
+            FakeClaude::texto('Listo caserita, ya anoté tu tono 4. El total es Bs 20. Paga con el mismo QR, por favor.'),
+        ];
+        $this->webhook([$this->texto('también mio 20 el tono 4', 'wamid.2')]);
+
+        $this->assertDatabaseCount('ventas', 2);
+        $this->assertSame($libre->id, Venta::latest('id')->first()->id_qr);
+        // The open-amount QR works for any amount: it is not sent again, and the bot is told so.
+        $this->assertSame(['image', 'text'], array_column($this->enviosWhatsapp(), 'type'));
+        $this->assertStringContainsString('No le digas que le enviarás otro QR', $this->resultadoHerramienta(3)['datos']['qr']);
+    }
+
+    public function test_the_qr_still_goes_when_the_bot_fails_after_taking_the_order(): void
+    {
+        QrCobro::create(['monto' => 20, 'url_imagen' => 'qr/20.png', 'reutilizable' => true]);
+        $this->claude->respuestas = [
+            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Producto del live', 'precio' => 20, 'cantidad' => 1]]]),
+            fn () => throw new \RuntimeException('se cortó la conexión'),
+        ];
+
+        $this->webhook([$this->texto('mio 20')]);
+
+        $venta = Venta::firstOrFail();
+        $envios = $this->enviosWhatsapp();
+        $this->assertCount(1, $envios);
+        $this->assertSame("Caserita, tu pedido #{$venta->id} es de Bs 20.00. Paga con este QR, por favor, y después mándanos la captura del comprobante para que lo revisemos y preparemos tu pedido. ¡Gracias!", $envios[0]['image']['caption']);
     }
 
     public function test_an_odd_price_goes_to_a_person_and_no_qr_is_sent(): void
@@ -1475,9 +1520,10 @@ class ChatbotWhatsappTest extends TestCase
 
         $this->assertCount(0, $this->claude->llamadas);
         $this->assertEquals(20, (float) Venta::firstOrFail()->monto_total);
-        [$imagenQr, $texto] = $this->enviosWhatsapp();
+        [$imagenQr] = $this->enviosWhatsapp();
+        $this->assertCount(1, $this->enviosWhatsapp());
         $this->assertStringEndsWith('/storage/qr/20.png', $imagenQr['image']['link']);
-        $this->assertSame('Buenas noches caserita, te adjunto el QR para el pago de tu producto.', $texto['text']['body']);
+        $this->assertSame('Buenas noches caserita, te adjunto el QR para el pago de tu producto.', $imagenQr['image']['caption']);
 
         [$primero, $segundo] = $this->pedidosAlModeloLocal();
         $this->assertSame('id.access', $primero->header('CF-Access-Client-Id')[0]);
@@ -1859,9 +1905,9 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertSame('Collar Luna dorado', $venta->items_live[0]['descripcion']);
         $this->assertSame('leido', WhatsappMensaje::where('direccion', 'interno')->value('estado'));
 
-        // WhatsApp got the bot's question, the QR and the bot's text: never the note.
+        // WhatsApp got the bot's question and the QR with the bot's text: never the note.
         $envios = $this->enviosWhatsapp();
-        $this->assertCount(3, $envios);
+        $this->assertCount(2, $envios);
         $this->assertStringNotContainsString('cuesta 35', json_encode($envios));
 
         // Later the note is only context.
@@ -1973,7 +2019,7 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertSame('humano', $contacto->fresh()->modo); // creating an order doesn't change who attends the chat
 
         $qrEnviado = $this->enviosWhatsapp()[0];
-        $this->assertStringContainsString("Pedido #{$venta->id}: Bs 55.00", $qrEnviado['image']['caption']);
+        $this->assertStringContainsString("Caserita, tu pedido #{$venta->id} es de Bs 55.00. Paga con este QR, por favor", $qrEnviado['image']['caption']);
         $this->assertSame('humano', WhatsappMensaje::where('direccion', 'saliente')->value('autor'));
 
         $this->actingAs($admin)->getJson("/admin/whatsapp/chats/{$contacto->id}/capturas")->assertJsonPath('capturas.1.en_pedido', $venta->id);

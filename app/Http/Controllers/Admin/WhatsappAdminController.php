@@ -653,7 +653,7 @@ class WhatsappAdminController extends Controller
             $mensaje = $contacto->mensajes()->where('direccion', 'saliente')->latest('id')->first();
         } else {
             $mensaje = $this->mensajeria->enviarImagen($contacto, $qr->url_imagen,
-                'Te envío el QR para el pago. Cuando pagues, envíanos la captura del comprobante por aquí.', 'humano', $idAdmin);
+                'Caserita, te envío el QR para el pago. Cuando pagues, mándanos la captura del comprobante por aquí, por favor, para que lo revisemos y preparemos tu pedido. ¡Gracias!', 'humano', $idAdmin);
             $mensaje->update(['datos' => ['qr' => $qr->id]]);
         }
 

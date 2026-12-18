@@ -29,6 +29,17 @@ class AsistenteVentas
     /** The payment QRs, to name them in the chat history. */
     private ?Collection $qrs = null;
 
+    /**
+     * The QR the bot registered in this reply, still to send: it goes as one message with the bot's
+     * text under the image, instead of a QR with its own text followed by a second, repeated message.
+     *
+     * @var array{0: Venta, 1: QrCobro}|null
+     */
+    private ?array $qrPorEnviar = null;
+
+    /** WhatsApp takes up to 1024 characters under an image; a longer reply goes after the QR. */
+    private const MAX_PIE = 1000;
+
     /** The customer's receipts (image path => order id), to name them in the chat history. */
     private array $comprobantes = [];
 
@@ -102,11 +113,14 @@ class AsistenteVentas
 
         $inicio = microtime(true);
         $this->mostrarEscribiendo($ultimoEntrante);
+        $this->qrPorEnviar = null;
 
         try {
             $texto = $this->conversar($contacto, $mensajes);
         } catch (Throwable $e) {
             Log::error('Chatbot: no pudo responder', ['contacto' => $contacto->id, 'error' => $e->getMessage()]);
+            // An order registered before the failure still gets its QR, with the default text.
+            $this->enviarQrPendiente(null);
             // Database details stay in the log; the panel gets a short reason.
             $motivo = $e instanceof \Illuminate\Database\QueryException ? 'error técnico (ver el registro del sitio)' : $e->getMessage();
             $this->pasarAPersona($contacto, 'El asistente no pudo responder: '.mb_strimwidth($motivo, 0, 150, '…'));
@@ -119,11 +133,34 @@ class AsistenteVentas
             WhatsappMensaje::whereIn('id', $notas)->update(['estado' => 'leido']);
         }
 
+        // The QR and the bot's reply go as one message: the reply is the text under the image.
+        if ($this->qrPorEnviar) {
+            $comoPie = filled($texto) && mb_strlen($texto) <= self::MAX_PIE;
+            $this->pausaComoPersona($comoPie ? $texto : '', $inicio, $ultimoEntrante);
+            if ($this->enviarQrPendiente($comoPie ? $texto : null) && $comoPie) {
+                $this->control->registrarRespuesta();
+
+                return;
+            }
+        }
+
         if (filled($texto)) {
             $this->pausaComoPersona($texto, $inicio, $ultimoEntrante);
             $this->mensajeria->enviarTexto($contacto, $texto, 'bot');
             $this->control->registrarRespuesta();
         }
+    }
+
+    /** Sends the QR registered in this reply, if any, with $pie under it (or the default text). */
+    private function enviarQrPendiente(?string $pie): bool
+    {
+        if (! $this->qrPorEnviar) {
+            return false;
+        }
+        [$venta, $qr] = $this->qrPorEnviar;
+        $this->qrPorEnviar = null;
+
+        return $this->pedidos->enviarImagenDelQr($venta->refresh(), $qr, $pie, 'bot');
     }
 
     /**
@@ -332,21 +369,39 @@ class AsistenteVentas
         if ($qr !== 'enviar') {
             $resultado['qr'] = match ($qr) {
                 'igual' => 'El pedido ya estaba así y su QR ya se envió: no se envió otro.',
-                'libre' => "El cliente ya tiene el QR de monto libre, que sirve para cualquier monto: no se envió otro. Dile el nuevo total y que al pagar escriba ese monto: {$monto}.",
+                'libre' => "El cliente ya tiene el QR de monto libre en este chat, que sirve para cualquier monto: no se envió otro. Dile con calidez que su total es {$monto} y que pague con el mismo QR que ya tiene. No le digas que le enviarás otro QR.",
                 default => $libre
-                    ? "Una persona del equipo ya le envió el QR de monto libre en este chat: no se envió otro. Dile el total y que al pagar con ese QR escriba el monto: {$monto}."
+                    ? "Una persona del equipo ya le envió el QR de monto libre en este chat: no se envió otro. Dile con calidez que su total es {$monto} y que pague con ese QR. No le digas que le enviarás otro QR."
                     : "Una persona del equipo ya le envió el QR de pago por {$monto} en este chat: no se envió otro. Si ya mandó el comprobante, agradécele; si no, recuérdale que pague con ese QR.",
             };
 
             return $resultado;
         }
 
-        $resultado['qr'] = match ($this->pedidos->enviarQrDelPedido($venta)) {
-            'exacto' => "Ya se envió al cliente la imagen del QR de pago por {$monto}. Ahora escribe tu mensaje.",
-            'libre' => "Ya se envió al cliente el QR de monto libre, con el total en el texto de la imagen. En tu mensaje dile que al pagar escriba el monto: {$monto}.",
-            'fallido' => 'WhatsApp no dejó enviar el QR. Dile al cliente que en un momento se lo enviamos; el equipo lo ve en el panel.',
-            default => 'Todavía no hay un QR para este monto. Dile al cliente que en un momento le enviamos el QR para pagar; el equipo ya ve el pedido en el panel.',
-        };
+        $elegido = $this->pedidos->buscarQr($venta);
+        if (! $elegido) {
+            $this->pedidos->enviarQrDelPedido($venta); // frees a QR that no longer fits; the team sends one
+            $resultado['qr'] = 'Todavía no hay un QR para este monto. Dile al cliente que en un momento le enviamos el QR para pagar; el equipo ya ve el pedido en el panel.';
+
+            return $resultado;
+        }
+        $this->pedidos->asignarQr($venta, $elegido);
+        if (! $contacto->ventana_abierta) {
+            $resultado['qr'] = 'No se pudo enviar el QR por WhatsApp. Dile al cliente que en un momento se lo enviamos; el equipo lo ve en el panel.';
+
+            return $resultado;
+        }
+
+        // Sent after this reply, with the reply as the text under the image: one message, not two.
+        // A second, separate order in the same reply: the first one's QR goes now, with its own text.
+        if ($this->qrPorEnviar && $this->qrPorEnviar[0]->id !== $venta->id) {
+            $this->enviarQrPendiente(null);
+        }
+        $this->qrPorEnviar = [$venta, $elegido];
+        $resultado['qr'] = ($this->pedidos->esMontoLibre($elegido) ? 'El QR de pago de monto libre' : "El QR de pago por {$monto}")
+            .' se envía junto con tu respuesta, en un solo mensaje: tu texto va debajo de la imagen del QR. '
+            ."Escribe ese mensaje con calidez: el total ({$monto}) y lo que pidió, que pague con este QR y que después nos mande la captura del comprobante. "
+            .'No escribas otro mensaje aparte con lo mismo, no digas que le enviarás otro QR y no pongas el número del pedido.';
 
         return $resultado;
     }
@@ -746,9 +801,11 @@ Atiendes el WhatsApp de ventas de {$tienda}. Casi todos los que escriben vienen 
    - Si escribe "mio" con precio pero sin captura, agradécele y recuérdale con amabilidad que envíe la captura de pantalla del producto, para no confundirnos de producto. No registres el pedido ni envíes el QR hasta tener la captura y el precio.
    - Si el sistema responde que una persona revisará el pedido, no insistas: agradécele y dile que en un momento le confirman.
    - Si manda varias capturas con sus precios, van juntas en el mismo pedido.
-   - El sistema envía la imagen del QR al registrar el pedido, o te avisa que el cliente ya lo tiene. Después escribe un mensaje como este, adaptado a la hora, al monto y a los productos (no lo repitas si ya lo enviaste):
+   - Al registrar el pedido, el sistema te dice qué pasa con el QR. Cuando te dice que el QR se envía junto con tu respuesta, tu respuesta va como texto debajo de la imagen del QR, en un solo mensaje: escribe uno solo, cálido, como este, adaptado a la hora, al total y a los productos (no lo repitas si ya lo enviaste):
      "{$mensajeQr}"
-2. Más unidades o productos antes de pagar. Vuelve a usar registrar_pedido con la lista completa actualizada. El sistema te dice qué pasó con el QR: si se envió uno nuevo, dile que pague con ese y no con el anterior; si ya tiene el QR de monto libre, no se envía otro: dile el nuevo total que debe escribir al pagar. Si ya mandó el comprobante, registrar_pedido crea un pedido aparte.
+   - No escribas el total ni las instrucciones de pago dos veces, ni en dos mensajes.
+   - El QR de monto libre sirve para cualquier monto. Si el cliente ya lo tiene, nunca le digas que le enviarás otro QR: dile su nuevo total y que pague con el mismo.
+2. Más unidades o productos antes de pagar. Vuelve a usar registrar_pedido con la lista completa actualizada. El sistema te dice qué pasó con el QR: si se envía uno nuevo, dile que pague con ese y no con el anterior; si ya tiene el QR de monto libre, no se envía otro: dile su nuevo total y que pague con el mismo QR. Si ya mandó el comprobante, registrar_pedido crea un pedido aparte.
 {$pasoComprobante}
 4. Entrega. Después del comprobante, sin esperar a que el equipo confirme el pago, cuéntale dónde puede recibir su pedido (según los puntos de entrega de abajo), pregúntale cuál prefiere y pídele su nombre y apellido para la entrega. Con los dos datos, usa guardar_datos_entrega y confírmaselo con calidez.
 - Preguntas sobre días, horarios, costos o tiempos de entrega: responde solo con la información de la tienda.

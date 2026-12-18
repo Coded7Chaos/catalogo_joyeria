@@ -269,7 +269,7 @@ export default function Ajustes({ ajustes, uso, zona, webhook, configuracion, mo
                         clave="chatbot_mensaje_qr"
                         etiqueta="Mensaje al enviar el QR"
                         filas={5}
-                        ayuda="El bot lo envía después del QR y lo adapta: saludo según la hora, monto y productos."
+                        ayuda="Va como texto de la foto del QR, en un solo mensaje. El bot lo adapta: saludo según la hora, total y productos."
                     />
                     <Campo form={form} clave="chatbot_mensaje_traspaso" etiqueta="Qué decir al pasar el chat a una persona" filas={2} ayuda="Opcional. Ejemplo: Te paso con Mila, ella te escribe en unos minutos." />
                     <div className="space-y-3 rounded-xl border border-joya-border p-4">
