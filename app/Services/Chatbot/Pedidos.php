@@ -55,6 +55,7 @@ class Pedidos
 
             $qr = match (true) {
                 ! $venta->id_qr && $this->usarQrDelChat($venta) => 'del_chat',
+                ! $venta->id_qr && $this->usarQrLibreQueYaTiene($venta) => 'libre',
                 ! $venta->id_qr => 'enviar',
                 $antes === $datos['monto_total'] => 'igual',
                 $this->esMontoLibre($venta->qr) => 'libre',
@@ -421,6 +422,14 @@ class Pedidos
      */
     public function enviarQr(Venta $venta, QrCobro $qr, string $autor = 'bot', ?int $idAdmin = null): bool
     {
+        $this->asignarQr($venta, $qr);
+
+        return $this->enviarImagenDelQr($venta->refresh(), $qr, null, $autor, $idAdmin);
+    }
+
+    /** Links a QR to the order, without sending it yet. */
+    public function asignarQr(Venta $venta, QrCobro $qr): void
+    {
         DB::transaction(function () use ($venta, $qr) {
             if ($venta->id_qr && $venta->id_qr !== $qr->id) {
                 $this->liberarQr($venta);
@@ -430,23 +439,59 @@ class Pedidos
                 $qr->update(['estado' => 'asignado', 'id_venta' => $venta->id]);
             }
         });
+    }
 
+    /**
+     * Sends the order's QR image. $pie is the text under the image: the bot's own reply, so QR and
+     * message go as one; without it, a warm default text with the total. False if it could not go.
+     */
+    public function enviarImagenDelQr(Venta $venta, QrCobro $qr, ?string $pie = null, string $autor = 'bot', ?int $idAdmin = null): bool
+    {
         $contacto = $venta->contactoWhatsapp;
         if (! $contacto || ! $contacto->ventana_abierta) {
             return false;
         }
 
-        $monto = $this->dinero($venta->saldo);
-        $pedido = (float) $venta->monto_pagado > 0
-            ? "Pedido #{$venta->id}: falta {$monto} (ya recibimos ".$this->dinero($venta->monto_pagado).')'
-            : "Pedido #{$venta->id}: {$monto}";
-        $pie = $this->esMontoLibre($qr)
-            ? "{$pedido}. Al pagar con este QR escribe el monto: {$monto}. Luego envíanos la captura del comprobante por aquí."
-            : "{$pedido}. Cuando pagues, envíanos la captura del comprobante por aquí.";
-        $mensaje = $this->mensajeria->enviarImagen($contacto, $qr->url_imagen, $pie, $autor, $idAdmin);
+        $mensaje = $this->mensajeria->enviarImagen($contacto, $qr->url_imagen, filled($pie) ? $pie : $this->pieDelQr($venta), $autor, $idAdmin);
         $mensaje->update(['datos' => ['qr' => $qr->id, 'venta' => $venta->id]]);
 
         return $mensaje->estado !== 'fallido';
+    }
+
+    /** The default text under a QR image: warm, with the order and what to pay. */
+    public function pieDelQr(Venta $venta): string
+    {
+        $monto = $this->dinero($venta->saldo);
+
+        return (float) $venta->monto_pagado > 0
+            ? "Caserita, para completar tu pedido #{$venta->id} falta {$monto} (ya recibimos ".$this->dinero($venta->monto_pagado).'). '
+                .'Paga ese monto con este QR, por favor, y después mándanos la captura del comprobante para que lo revisemos. ¡Gracias!'
+            : "Caserita, tu pedido #{$venta->id} es de {$monto}. Paga con este QR, por favor, y después mándanos la captura del comprobante "
+                .'para que lo revisemos y preparemos tu pedido. ¡Gracias!';
+    }
+
+    /**
+     * A new order of a customer who got the open-amount QR in this chat in the last 12 hours (for an earlier order)
+     * uses that same QR: it works for any amount, so it is not sent again. Only when there is no QR for
+     * the exact amount, which would be the one sent.
+     */
+    public function usarQrLibreQueYaTiene(Venta $venta): bool
+    {
+        $contacto = $venta->contactoWhatsapp;
+        $elegido = $contacto ? $this->buscarQr($venta) : null;
+        if (! $elegido || ! $this->esMontoLibre($elegido)) {
+            return false;
+        }
+
+        $yaLoTiene = $contacto->mensajes()->where('direccion', 'saliente')->where('tipo', 'imagen')->where('estado', '!=', 'fallido')
+            ->where('created_at', '>=', now()->subHours(12))->latest('id')->limit(40)->get()
+            ->contains(fn (WhatsappMensaje $m) => self::qrDelMensaje($m)?->is($elegido));
+        if (! $yaLoTiene) {
+            return false;
+        }
+        $this->asignarQr($venta, $elegido);
+
+        return true;
     }
 
     /**
@@ -460,7 +505,8 @@ class Pedidos
             return false;
         }
         $monto = $this->dinero($venta->saldo);
-        $mensaje = $this->mensajeria->enviarTexto($contacto, "Tu pedido #{$venta->id} ahora es de {$monto}. Puedes pagarlo con el mismo QR que te enviamos: al pagar escribe el monto {$monto} y envíanos la captura del comprobante por aquí.", $autor, $idAdmin);
+        $mensaje = $this->mensajeria->enviarTexto($contacto, "Caserita, tu pedido #{$venta->id} ahora es de {$monto}. Puedes pagarlo con el mismo QR que te enviamos, por favor, "
+            .'y después mándanos la captura del comprobante para que lo revisemos y preparemos tu pedido. ¡Gracias!', $autor, $idAdmin);
 
         return $mensaje->estado !== 'fallido';
     }

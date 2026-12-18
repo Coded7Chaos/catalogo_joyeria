@@ -23,7 +23,7 @@ class Ajustes
         'chatbot_mensaje_pago_confirmado' => '¡Ya verificamos tu pago! 🎉 Tu pedido #{pedido} está confirmado. {entrega}',
         'chatbot_mensaje_traspaso' => '',
         'chatbot_mensaje_aviso_ventana' => '¡Hola caserita! 💛 Tu pedido #{pedido} ya está listo y en las próximas 24 horas lo enviamos. {confirmacion}',
-        'chatbot_mensaje_qr' => 'Buenas noches caserita, gracias por tu interés. Te adjunto el QR para el pago de tu producto. ¿Solo quieres una unidad, verdad? Si es así, puedes realizar el pago con el QR que te estoy enviando y adjuntarnos el comprobante para que lo revisemos e inmediatamente nos pongamos a preparar tu pedido. Si quieres más productos, avísame cuántos quieres por favor y te enviaremos otro QR.',
+        'chatbot_mensaje_qr' => 'Buenas noches caserita, gracias por tu interés. Ya anoté tu producto: el total es Bs 40. Paga con este QR, por favor, y después mándanos la captura del comprobante para que lo revisemos y preparemos tu pedido. Si quieres algo más, avísame y lo sumamos a tu pedido.',
 
         // Control del bot: switch, approval of new chats, opening hours and daily limits.
         'chatbot_respuestas_activas' => '1',
