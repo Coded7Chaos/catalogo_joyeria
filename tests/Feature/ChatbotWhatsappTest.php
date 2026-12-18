@@ -38,6 +38,9 @@ class ChatbotWhatsappTest extends TestCase
     /** Queued answers of the local model (Ollama). */
     private array $ollama = [];
 
+    /** What WhatsApp's media server returns for a customer's photo. */
+    private string $archivo = 'jpgdata';
+
     private Variante $anillo;
 
     protected function setUp(): void
@@ -58,7 +61,7 @@ class ChatbotWhatsappTest extends TestCase
         $this->withoutVite();
         Http::fake([
             'graph.facebook.com/*/media-1' => Http::response(['url' => 'https://lookaside.fbsbx.com/archivo', 'mime_type' => 'image/jpeg']),
-            'lookaside.fbsbx.com/*' => Http::response('jpgdata'),
+            'lookaside.fbsbx.com/*' => fn () => Http::response($this->archivo),
             'graph.facebook.com/*/messages' => fn () => Http::response(['messages' => [['id' => 'wamid.'.uniqid('', true)]]]),
             'graph.facebook.com/*/123456/media' => fn () => Http::response(['id' => 'subido-'.uniqid()]),
             // The store's local model (Ollama behind the Cloudflare Tunnel): answers queued in $this->ollama.
@@ -949,6 +952,66 @@ class ChatbotWhatsappTest extends TestCase
         }
         // A short label keeps its big letters: it isn't made smaller than it needs.
         $this->assertLessThan(100, $etiquetasPdf->altos()[0]);
+    }
+
+    // ── El bot lee las capturas ─────────────────────────────────────────
+
+    public function test_claude_sees_the_latest_screenshots_made_smaller(): void
+    {
+        $this->archivo = $this->png(1080, 2400);
+
+        $this->webhook([$this->imagen('wamid.1')]);
+
+        $imagenes = $this->imagenesEnviadas(0);
+        $this->assertCount(1, $imagenes);
+        $this->assertSame('image/webp', $imagenes[0]['source']['mediaType']);
+        [$ancho, $alto] = getimagesizefromstring(base64_decode($imagenes[0]['source']['data']));
+        $this->assertSame([706, 1568], [$ancho, $alto]);
+        // Right after its "[Imagen N …]", so Claude knows its number.
+        $bloques = collect($this->claude->llamadas[0]['mensajes'])->last()['content'];
+        $this->assertStringStartsWith('[Imagen ', $bloques[array_search($imagenes[0], $bloques, true) - 1]['text']);
+        $this->assertStringContainsString('busca sobre todo "mio" con un precio, o solo el precio', implode("\n", $this->claude->llamadas[0]['sistema']));
+
+        // Only the 4 most recent go: older ones stay as text.
+        foreach (range(2, 6) as $n) {
+            $this->webhook([$this->imagen("wamid.{$n}")]);
+        }
+        $this->assertCount(4, $this->imagenesEnviadas(count($this->claude->llamadas) - 1));
+    }
+
+    public function test_receipts_never_reach_claude_and_the_switch_turns_screenshots_off(): void
+    {
+        $this->archivo = $this->png(800, 1200);
+        $venta = $this->pedidoConQr(30);
+
+        $this->webhook([$this->imagen('wamid.1')]); // after the QR, without "mio": the receipt
+
+        $this->assertNotSame('', (string) $venta->fresh()->url_comprobante);
+        $this->assertSame([], $this->imagenesEnviadas(0));
+
+        $this->webhook([$this->imagen('wamid.2', 'mio 35')]);
+        $this->assertCount(1, $this->imagenesEnviadas(1));
+
+        Ajuste::guardar(['chatbot_leer_imagenes' => '0']);
+        $this->webhook([$this->imagen('wamid.3', 'mio 40')]);
+        $this->assertSame([], $this->imagenesEnviadas(2));
+        $this->assertStringContainsString('No ves las imágenes', implode("\n", $this->claude->llamadas[2]['sistema']));
+    }
+
+    private function png(int $ancho, int $alto): string
+    {
+        $imagen = imagecreatetruecolor($ancho, $alto);
+        imagefill($imagen, 0, 0, imagecolorallocate($imagen, 240, 200, 210));
+        ob_start();
+        imagepng($imagen);
+
+        return ob_get_clean();
+    }
+
+    private function imagenesEnviadas(int $llamada): array
+    {
+        return collect($this->claude->llamadas[$llamada]['mensajes'])->flatMap(fn ($m) => is_array($m['content']) ? $m['content'] : [])
+            ->filter(fn ($b) => is_array($b) && ($b['type'] ?? '') === 'image')->values()->all();
     }
 
     // ── Precio mínimo y avisos al equipo (app instalable) ───────────────

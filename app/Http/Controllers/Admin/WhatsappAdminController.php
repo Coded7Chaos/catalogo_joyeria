@@ -1004,6 +1004,7 @@ class WhatsappAdminController extends Controller
         $reglas['chatbot_aviso_ventana'] = 'nullable|in:0,1';
         $reglas['chatbot_proveedor'] = 'nullable|in:claude,local';
         $reglas['chatbot_respaldo'] = 'nullable|in:0,1';
+        $reglas['chatbot_leer_imagenes'] = 'nullable|in:0,1';
         $reglas['chatbot_local_modelo'] = ['nullable', 'max:100', 'regex:/^[\w.\-:\/]+$/'];
 
         $datos = $request->validate($reglas);
