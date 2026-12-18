@@ -1,5 +1,6 @@
 import { Head, Link, usePage } from '@inertiajs/react';
 import Marca from '@/Components/Marca';
+import AvisosApp from '@/Components/Admin/AvisosApp';
 import { useState } from 'react';
 
 const navItems = [
@@ -49,6 +50,7 @@ export default function AdminLayout({ children, title = 'Admin', active = '' }) 
                         </nav>
 
                         <div className="flex items-center gap-3">
+                            <AvisosApp />
                             <Link href="/" className="hidden whitespace-nowrap rounded-full border border-white/30 px-3.5 py-1.5 text-[12px] uppercase tracking-[0.12em] text-white/80 transition-colors hover:bg-white hover:text-vino sm:inline">Ver tienda</Link>
                             <div className="grid h-9 w-9 place-items-center rounded-full bg-rosa">
                                 <span className="text-sm font-medium text-vino">{auth.user?.nombre?.charAt(0)?.toUpperCase()}</span>

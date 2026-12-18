@@ -123,7 +123,27 @@ function BotonReaccion({ m, alReaccionar }) {
     );
 }
 
-export default function Burbuja({ m, contactoNombre, resaltado, puedeEscribir, alResponder, alReaccionar, alIrACita, alVerImagen, alCopiar }) {
+/** A note from the team for the bot: it never goes to WhatsApp. */
+function NotaParaBot({ m, resaltado }) {
+    return (
+        <div id={`m-${m.id}`} className="flex justify-center py-1">
+            <div className={`w-full max-w-md rounded-xl border border-dashed border-amber-300 bg-amber-50 px-3.5 py-2 text-amber-950 transition-shadow ${resaltado ? 'ring-2 ring-amber-400 ring-offset-2 ring-offset-humo' : ''}`}>
+                <div className="mb-0.5 flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-amber-700">
+                    <Icono nombre="robot" className="h-3.5 w-3.5" />
+                    Para el bot · {m.admin || 'Equipo'} · el cliente no lo ve
+                </div>
+                <Texto texto={m.texto} />
+                <div className="mt-0.5 text-right text-[10.5px] text-amber-700">
+                    {m.estado === 'leido' ? '✓ El bot ya lo leyó' : 'El bot lo lee cuando responda'} · {hora(m.fecha)}
+                </div>
+            </div>
+        </div>
+    );
+}
+
+export default function Burbuja({ m, contactoNombre, resaltado, puedeEscribir, alResponder, alReaccionar, alIrACita, alVerImagen, alCopiar, alCrearPedido }) {
+    if (m.direccion === 'interno') return <NotaParaBot m={m} resaltado={resaltado} />;
+
     const saliente = m.direccion === 'saliente';
     const sticker = m.tipo === 'sticker';
     const quien = saliente ? (m.autor === 'bot' ? 'Bot' : m.admin || 'Equipo') : null;
@@ -142,6 +162,7 @@ export default function Burbuja({ m, contactoNombre, resaltado, puedeEscribir, a
                 etiqueta="Opciones del mensaje"
                 opciones={[
                     { texto: 'Responder', icono: 'responder', alHacer: () => alResponder(m), oculto: !sePuedeResponder },
+                    { texto: 'Crear pedido con esta captura', icono: 'bolsa', alHacer: () => alCrearPedido(m), oculto: saliente || m.tipo !== 'imagen' || !m.url || !alCrearPedido },
                     { texto: 'Quitar mi reacción', icono: 'carita', alHacer: () => alReaccionar(m, ''), oculto: !m.reaccion_equipo || !puedeEscribir },
                     { texto: 'Copiar texto', icono: 'copiar', alHacer: () => alCopiar(m.texto), oculto: !m.texto },
                     { texto: 'Descargar', icono: 'descargar', alHacer: () => window.open(m.url, '_blank'), oculto: !m.url },

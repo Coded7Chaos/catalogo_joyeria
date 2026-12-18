@@ -34,6 +34,14 @@
         @endif
         <link rel="icon" href="/images/favicon.png" type="image/png">
         <link rel="apple-touch-icon" href="/images/apple-touch-icon.png">
+        @if (str_starts_with($page['component'], 'Admin/') || str_starts_with($page['component'], 'Auth/'))
+            {{-- The team's panel can be installed as an app, with notifications. Not offered to shoppers. --}}
+            <link rel="manifest" href="/manifest.json">
+            <meta name="mobile-web-app-capable" content="yes">
+            <meta name="apple-mobile-web-app-capable" content="yes">
+            <meta name="apple-mobile-web-app-title" content="Qué elegancia">
+            <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+        @endif
 
         <!-- Fonts -->
         <link rel="preconnect" href="https://fonts.googleapis.com">

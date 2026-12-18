@@ -3,6 +3,7 @@
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\CatalogoController;
 use App\Http\Controllers\AdminController;
+use App\Http\Controllers\Admin\AvisosController;
 use App\Http\Controllers\Admin\WhatsappAdminController;
 use App\Http\Controllers\McpCredencialesController;
 use Illuminate\Support\Facades\Route;
@@ -34,6 +35,12 @@ Route::middleware('auth')->group(function () {
 // Admin routes
 Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () {
     Route::get('/', [AdminController::class, 'dashboard'])->name('admin.dashboard');
+
+    // Notifications on this phone or computer (admin app)
+    Route::get('/avisos/clave', [AvisosController::class, 'clave'])->name('admin.avisos.clave');
+    Route::post('/avisos/suscripcion', [AvisosController::class, 'suscribir'])->name('admin.avisos.suscribir');
+    Route::delete('/avisos/suscripcion', [AvisosController::class, 'desuscribir'])->name('admin.avisos.desuscribir');
+    Route::post('/avisos/probar', [AvisosController::class, 'probar'])->name('admin.avisos.probar');
 
     // Image upload
     Route::post('/upload-image', [AdminController::class, 'uploadImage'])->name('admin.upload-image');
@@ -105,6 +112,11 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::post('/chats/{id}/archivar', 'archivar')->name('archivar');
         Route::post('/chats/{id}/fijar', 'fijar')->name('fijar');
         Route::post('/chats/{id}/no-leido', 'noLeido')->name('no-leido');
+        Route::post('/chats/{id}/nota-bot', 'notaParaBot')->name('nota-bot');
+        Route::get('/chats/{id}/capturas', 'capturas')->name('capturas');
+        Route::post('/chats/{id}/armar-pedido', 'armarPedido')->name('armar-pedido');
+        Route::post('/chats/{id}/pedidos', 'pedidoCrear')->name('pedidos.crear');
+        Route::delete('/chats/{id}/pedido-por-revisar', 'descartarPedidoPorRevisar')->name('pedido-por-revisar.descartar');
         Route::delete('/chats/{id}', 'eliminar')->name('eliminar');
         Route::post('/mensajes/{id}/reaccion', 'reaccion')->name('reaccion');
         Route::post('/encendido', 'encendido')->name('encendido');
@@ -123,6 +135,7 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::post('/pedidos/{id}/parcial', 'pedidoParcial')->name('pedidos.parcial');
         Route::post('/pedidos/{id}/pedir-resto', 'pedidoSaldo')->name('pedidos.pedir-resto');
         Route::post('/pedidos/{id}/nota', 'pedidoNota')->name('pedidos.nota');
+        Route::post('/pedidos/{id}/editar', 'pedidoEditar')->name('pedidos.editar');
         Route::post('/pedidos/{id}/cancelar', 'pedidoCancelar')->name('pedidos.cancelar');
         Route::post('/pedidos/{id}/entregado', 'pedidoEntregado')->name('pedidos.entregado');
         Route::post('/pedidos/{id}/qr', 'pedidoQr')->name('pedidos.qr');

@@ -21,6 +21,9 @@ use App\Jobs\ResponderWhatsapp;
 use App\Models\WhatsappMensaje;
 use App\Services\Chatbot\AvisoVentana;
 use App\Services\Chatbot\ClienteConRespaldo;
+use App\Services\Chatbot\EtiquetasPdf;
+use App\Models\PushSuscripcion;
+use App\Services\Avisos\WebPush;
 use App\Services\Chatbot\ModeloLocal;
 use Illuminate\Support\Carbon;
 use RuntimeException;
@@ -60,6 +63,8 @@ class ChatbotWhatsappTest extends TestCase
             'graph.facebook.com/*/123456/media' => fn () => Http::response(['id' => 'subido-'.uniqid()]),
             // The store's local model (Ollama behind the Cloudflare Tunnel): answers queued in $this->ollama.
             'ia.test/*' => fn () => array_shift($this->ollama) ?? Http::response(['error' => 'sin respuesta de prueba'], 500),
+            // A browser's push service (Chrome's). An endpoint with "vieja" was dropped by its browser.
+            'fcm.googleapis.com/*' => fn ($pedido) => Http::response('', str_contains($pedido->url(), 'vieja') ? 410 : 201),
             '*' => Http::response([], 404),
         ]);
 
@@ -918,6 +923,204 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertStringContainsString('etiquetas-por-entregar-', $pdf->headers->get('content-disposition'));
     }
 
+    public function test_every_label_fits_its_box_however_long_its_texts_are(): void
+    {
+        $largo = fn (string $texto, int $letras) => mb_substr(str_repeat($texto.' ', 80), 0, $letras);
+        $etiqueta = fn (array $datos) => $datos + ['sin_nombre_entrega' => false, 'telefono' => '71234567', 'punto' => 'El Prado', 'total' => 'Bs 35.00', 'falta' => null, 'nota' => null];
+        $etiquetas = collect([
+            $etiqueta(['id' => 1, 'nombre' => 'Ana Pérez']),
+            $etiqueta(['id' => 2, 'nombre' => 'María Fernanda Gutiérrez Mamani de Quispe', 'punto' => 'Teleférico Morado, estación Obelisco, salida hacia la avenida Camacho', 'total' => 'Bs 1,250.00', 'falta' => 'Bs 650.00', 'nota' => 'Lleva dos collares y un juego de aretes; pidió bolsita de regalo y que se los entreguen juntos']),
+            $etiqueta(['id' => 3, 'nombre' => 'Rosa Elena Choque Condori Vda. de Fernández Alanoca', 'sin_nombre_entrega' => true, 'telefono' => '+5491134567890', 'punto' => $largo('Zona Sur, calle 21 de Calacoto esquina Avenida Ballivián, frente al Megacenter', 180), 'total' => 'Bs 99,999.00', 'falta' => 'Bs 99,998.00', 'nota' => $largo('Entregar después de las 18:00', 160)]),
+            // The longest the forms allow, words longer than a line, and a name with only emoji.
+            $etiqueta(['id' => 99999, 'nombre' => $largo('Maximiliana Wilfreda Choquehuanca', 150), 'sin_nombre_entrega' => true, 'punto' => $largo('Avenida Mariscal Santa Cruz esquina Colón', 255), 'falta' => 'Bs 10.00', 'nota' => $largo('Regalo', 160)]),
+            $etiqueta(['id' => 5, 'nombre' => str_repeat('W', 150), 'punto' => 'https://maps.app.goo.gl/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789']),
+            $etiqueta(['id' => 6, 'nombre' => '💕✨🌸', 'sin_nombre_entrega' => true, 'punto' => null, 'telefono' => null, 'nota' => '🎁']),
+        ]);
+        $todas = $etiquetas->concat($etiquetas)->values(); // 12 labels: two pages
+
+        $etiquetasPdf = app(EtiquetasPdf::class);
+        $pdf = $etiquetasPdf->crear($todas, 'Prueba', 'Tienda', 'hoy');
+
+        // Measured in the PDF as drawn: no label is cut, so no row is pushed to another page either.
+        $this->assertSame(2, $pdf->getDomPDF()->getCanvas()->get_page_count());
+        $this->assertCount(12, $etiquetasPdf->altos());
+        foreach ($etiquetasPdf->altos() as $i => $alto) {
+            $this->assertLessThanOrEqual(EtiquetasPdf::ALTO, $alto, "La etiqueta del pedido #{$todas[$i]['id']} no entra.");
+        }
+        // A short label keeps its big letters: it isn't made smaller than it needs.
+        $this->assertLessThan(100, $etiquetasPdf->altos()[0]);
+    }
+
+    // ── Precio mínimo y avisos al equipo (app instalable) ───────────────
+
+    public function test_a_price_below_the_minimum_goes_to_a_person_unless_the_team_wrote_it(): void
+    {
+        QrCobro::create(['monto' => 0, 'url_imagen' => 'qr/libre.png', 'reutilizable' => true]);
+        $this->claude->respuestas = [
+            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Producto del live', 'precio' => 2, 'cantidad' => 1]]]),
+            FakeClaude::texto('En un momento alguien del equipo te confirma.'),
+        ];
+        $this->webhook([$this->texto('mio 2')]); // most likely 20
+
+        $contacto = WhatsappContacto::firstOrFail();
+        $this->assertDatabaseCount('ventas', 0);
+        $this->assertSame('humano', $contacto->modo);
+        $this->assertStringContainsString('precio de Bs 2, más bajo que el mínimo normal de Bs 10', $contacto->motivo_humano);
+        $this->assertEquals(2, $contacto->pedido_por_revisar['productos'][0]['precio']);
+
+        // The team says it really is Bs 5: then it is trusted.
+        $this->claude->respuestas = [
+            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Llavero', 'precio' => 5, 'cantidad' => 1]]]),
+            FakeClaude::texto('Te envié el QR.'),
+        ];
+        $this->actingAs($this->admin())->postJson("/admin/whatsapp/chats/{$contacto->id}/nota-bot", ['texto' => 'Es un llavero de 5 Bs, sí cuesta 5', 'responder' => true])->assertOk();
+        $this->assertEquals(5, (float) Venta::firstOrFail()->monto_total);
+
+        // 0 turns the minimum off.
+        Ajuste::guardar(['chatbot_precio_minimo' => '0']);
+        $this->assertSame('0', \App\Services\Chatbot\Ajustes::get('chatbot_precio_minimo'));
+    }
+
+    public function test_push_messages_are_encrypted_as_the_web_push_standard_says(): void
+    {
+        // RFC 8291, appendix A: same keys and salt must give the same bytes.
+        $b = fn (string $t) => WebPush::decodificar($t);
+        $cuerpo = app(WebPush::class)->cifrar(
+            $b('V2hlbiBJIGdyb3cgdXAsIEkgd2FudCB0byBiZSBhIHdhdGVybWVsb24'),
+            $b('BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4'),
+            $b('BTBZMqHH6r4Tts7J_aSIgg'),
+            $b('DGv6ra1nlYgDCS1FRnbzlw'),
+            [$b('yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw'), $b('BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8')],
+        );
+
+        $this->assertSame(
+            'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8'
+            .'8pfeW0KbunFT06SuDKoJH9Ql87S1QUrdirN6GcG7sFz1y1sqLgVi1VhjVkHsUoEsbI_0LpXMuGvnzQ',
+            WebPush::codificar(substr($cuerpo, 0, 86)).WebPush::codificar(substr($cuerpo, 86)),
+        );
+    }
+
+    public function test_the_team_gets_a_notification_on_their_phones_when_the_bot_hands_a_chat_over(): void
+    {
+        $admin = $this->admin();
+        $telefono = $this->navegador();
+        $this->actingAs($admin)->postJson('/admin/avisos/suscripcion', $telefono['suscripcion'])->assertOk();
+        PushSuscripcion::create(['id_cliente' => $admin->id, 'endpoint' => 'https://fcm.googleapis.com/fcm/send/vieja', 'endpoint_hash' => PushSuscripcion::hash('https://fcm.googleapis.com/fcm/send/vieja'), 'p256dh' => $telefono['suscripcion']['keys']['p256dh'], 'auth' => $telefono['suscripcion']['keys']['auth']]);
+
+        $this->claude->respuestas = [
+            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Producto del live', 'precio' => 2, 'cantidad' => 1]]]),
+            FakeClaude::texto('En un momento alguien del equipo te confirma.'),
+        ];
+        $this->webhook([$this->texto('mio 2')]);
+        $contacto = WhatsappContacto::firstOrFail();
+
+        $envio = $this->enviosPush()->first(fn ($p) => str_ends_with($p->url(), '/abc123'));
+        $this->assertNotNull($envio);
+        $this->assertSame('aes128gcm', $envio->header('Content-Encoding')[0]);
+        $this->assertStringStartsWith('vapid t=', $envio->header('Authorization')[0]);
+        $this->assertStringEndsWith(', k='.app(WebPush::class)->clavePublica(), $envio->header('Authorization')[0]);
+
+        // Only the phone can read it, and it says what happened and where to go.
+        $aviso = json_decode($this->descifrar($envio->body(), $telefono), true);
+        $this->assertSame('Ana necesita a una persona', $aviso['titulo']);
+        $this->assertStringContainsString('más bajo que el mínimo normal de Bs 10', $aviso['texto']);
+        $this->assertSame("/admin/whatsapp?c={$contacto->id}", $aviso['url']);
+
+        // The phone whose browser dropped the notifications is forgotten.
+        $this->assertSame(['https://fcm.googleapis.com/fcm/send/abc123'], PushSuscripcion::pluck('endpoint')->all());
+        $this->assertNotNull(PushSuscripcion::first()->ultimo_envio_at);
+    }
+
+    public function test_a_payment_receipt_notifies_the_team(): void
+    {
+        $venta = $this->pedidoConQr(30);
+        $venta->contactoWhatsapp->update(['modo' => 'humano', 'nombre_perfil' => 'Ana']);
+        $telefono = $this->navegador();
+        $this->actingAs($this->admin())->postJson('/admin/avisos/suscripcion', $telefono['suscripcion'])->assertOk();
+
+        $this->webhook([$this->imagen('wamid.2')]);
+
+        $this->assertSame('whatsapp/'.now()->format('Y/m').'/', substr((string) $venta->fresh()->url_comprobante, 0, 17));
+        $aviso = json_decode($this->descifrar($this->enviosPush()->sole()->body(), $telefono), true);
+        $this->assertSame("Comprobante del pedido #{$venta->id}", $aviso['titulo']);
+        $this->assertSame('Ana envió el comprobante de Bs 30.00. Revisa el pago.', $aviso['texto']);
+        $this->assertSame('/admin/whatsapp/pedidos?q=%23'.$venta->id, $aviso['url']);
+    }
+
+    public function test_each_phone_turns_its_notifications_on_tests_them_and_turns_them_off(): void
+    {
+        $admin = $this->admin();
+        $telefono = $this->navegador();
+        $endpoint = $telefono['suscripcion']['endpoint'];
+
+        // The site's key is made once; its private half is stored encrypted.
+        $clave = $this->actingAs($admin)->getJson('/admin/avisos/clave')->assertOk()->json('clave');
+        $this->assertSame(65, strlen(WebPush::decodificar($clave)));
+        $this->assertSame($clave, $this->actingAs($admin)->getJson('/admin/avisos/clave')->json('clave'));
+        $this->assertStringNotContainsString('PRIVATE KEY', (string) Ajuste::find('push_vapid_privada')->valor);
+
+        // Only real push services, over https.
+        $otro = $telefono['suscripcion'];
+        $this->actingAs($admin)->postJson('/admin/avisos/suscripcion', ['endpoint' => 'https://intranet.local/x'] + $otro)->assertStatus(422);
+        $this->actingAs($admin)->postJson('/admin/avisos/suscripcion', ['endpoint' => 'http://fcm.googleapis.com/fcm/send/x'] + $otro)->assertJsonValidationErrors('endpoint');
+        $this->actingAs($admin)->postJson('/admin/avisos/suscripcion', ['endpoint' => $endpoint, 'keys' => []])->assertJsonValidationErrors(['keys.p256dh', 'keys.auth']);
+        $this->assertDatabaseCount('push_suscripciones', 0);
+
+        $this->actingAs($admin)->postJson('/admin/avisos/suscripcion', $telefono['suscripcion'])->assertOk();
+        $this->actingAs($admin)->postJson('/admin/avisos/suscripcion', $telefono['suscripcion'])->assertOk(); // again: same device
+        $this->assertDatabaseCount('push_suscripciones', 1);
+
+        $this->actingAs($admin)->postJson('/admin/avisos/probar', ['endpoint' => $endpoint])->assertOk();
+        $this->assertSame('Avisos activados ✓', json_decode($this->descifrar($this->enviosPush()->sole()->body(), $telefono), true)['titulo']);
+
+        $this->actingAs($admin)->deleteJson('/admin/avisos/suscripcion', ['endpoint' => $endpoint])->assertOk();
+        $this->assertDatabaseCount('push_suscripciones', 0);
+        $this->actingAs($admin)->postJson('/admin/avisos/probar', ['endpoint' => $endpoint])->assertStatus(422);
+
+        // Customers can't: they are sent away from the panel.
+        $this->actingAs(Cliente::factory()->create(['role' => 'cliente']))->postJson('/admin/avisos/suscripcion', $telefono['suscripcion'])->assertRedirect();
+        $this->assertDatabaseCount('push_suscripciones', 0);
+    }
+
+    /** A browser's own keys and the subscription it would give the page. */
+    private function navegador(): array
+    {
+        $privada = openssl_pkey_new(['curve_name' => 'prime256v1', 'private_key_type' => OPENSSL_KEYTYPE_EC]);
+        $ec = openssl_pkey_get_details($privada)['ec'];
+        $publica = "\x04".str_pad($ec['x'], 32, "\0", STR_PAD_LEFT).str_pad($ec['y'], 32, "\0", STR_PAD_LEFT);
+        $secreto = random_bytes(16);
+
+        return ['privada' => $privada, 'publica' => $publica, 'secreto' => $secreto, 'suscripcion' => [
+            'endpoint' => 'https://fcm.googleapis.com/fcm/send/abc123',
+            'keys' => ['p256dh' => WebPush::codificar($publica), 'auth' => WebPush::codificar($secreto)],
+        ]];
+    }
+
+    private function enviosPush()
+    {
+        return collect(Http::recorded())->map(fn ($par) => $par[0])->filter(fn ($r) => str_contains($r->url(), 'fcm.googleapis.com'))->values();
+    }
+
+    /** What the browser does with a push message (RFC 8291), with its private key. */
+    private function descifrar(string $cuerpo, array $navegador): string
+    {
+        $sal = substr($cuerpo, 0, 16);
+        $largo = ord($cuerpo[20]);
+        $publicaServidor = substr($cuerpo, 21, $largo);
+        $cifrado = substr($cuerpo, 21 + $largo);
+        $pem = "-----BEGIN PUBLIC KEY-----\n".chunk_split(base64_encode(hex2bin('3059301306072a8648ce3d020106082a8648ce3d030107034200').$publicaServidor), 64, "\n")."-----END PUBLIC KEY-----\n";
+
+        $compartido = openssl_pkey_derive(openssl_pkey_get_public($pem), $navegador['privada'], 32);
+        $ikm = hash_hkdf('sha256', $compartido, 32, "WebPush: info\0".$navegador['publica'].$publicaServidor, $navegador['secreto']);
+        $cek = hash_hkdf('sha256', $ikm, 16, "Content-Encoding: aes128gcm\0", $sal);
+        $nonce = hash_hkdf('sha256', $ikm, 12, "Content-Encoding: nonce\0", $sal);
+        $plano = openssl_decrypt(substr($cifrado, 0, -16), 'aes-128-gcm', $cek, OPENSSL_RAW_DATA, $nonce, substr($cifrado, -16));
+        $this->assertNotFalse($plano, 'El navegador no pudo descifrar el aviso.');
+        $this->assertSame("\x02", substr($plano, -1));
+
+        return substr($plano, 0, -1);
+    }
+
     // ── Modelo local de respaldo (Ollama) ───────────────────────────────
 
     private function usarModeloLocal(string $proveedor = 'local', string $respaldo = '1'): void
@@ -1297,6 +1500,245 @@ class ChatbotWhatsappTest extends TestCase
 
         $cambios = $this->actingAs($admin)->getJson("/admin/whatsapp/chats/{$contacto->id}/mensajes?despues={$enviado->id}&cambios_desde=".urlencode($primera['servidor_at']))->json('mensajes');
         $this->assertSame([[$enviado->id, 'leido'], [$enviado->id + 1, 'recibido']], collect($cambios)->map(fn ($m) => [$m['id'], $m['estado']])->all());
+    }
+
+    /** A customer screenshot already stored in the test chat. */
+    private function captura(WhatsappContacto $contacto, string $texto = 'mio', string $ruta = 'whatsapp/2026/12/collar.jpg'): WhatsappMensaje
+    {
+        return $contacto->mensajes()->create(['direccion' => 'entrante', 'autor' => 'cliente', 'tipo' => 'imagen', 'texto' => $texto, 'url_media' => $ruta, 'estado' => 'recibido']);
+    }
+
+    public function test_a_note_for_the_bot_never_reaches_the_customer_and_the_bot_acts_on_it(): void
+    {
+        $qr = QrCobro::create(['monto' => 35, 'url_imagen' => 'qr/35.png', 'reutilizable' => true]);
+        $this->claude->respuestas = [FakeClaude::texto('¡Hola caserita! ¿Cuánto te dijeron en el live?')];
+        $this->webhook([$this->imagen('wamid.1', 'mio')]); // no price
+        $contacto = WhatsappContacto::firstOrFail();
+        $captura = WhatsappMensaje::where('tipo', 'imagen')->value('id');
+        $admin = $this->admin();
+        $this->actingAs($admin)->post("/admin/whatsapp/chats/{$contacto->id}/modo", ['modo' => 'humano']);
+
+        $this->claude->respuestas = [
+            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Collar Luna dorado', 'precio' => 35, 'cantidad' => 1, 'imagen' => $captura]]]),
+            FakeClaude::texto('¡Listo caserita! Te envié el QR de tu Collar Luna dorado.'),
+        ];
+        $respuesta = $this->actingAs($admin)->postJson("/admin/whatsapp/chats/{$contacto->id}/nota-bot", [
+            'texto' => 'El collar de la captura cuesta 35. Se llama Collar Luna dorado',
+            'responder' => true,
+        ])->assertOk();
+
+        $this->assertSame('interno', $respuesta->json('mensaje.direccion'));
+        $this->assertStringContainsString('ya está respondiendo', $respuesta->json('aviso'));
+        $this->assertSame('bot', $contacto->fresh()->modo); // the bot takes the chat back
+
+        // The note goes in the instructions, never as a chat message; the bot is told to act on it.
+        $llamada = $this->claude->llamadas[1];
+        $this->assertStringContainsString("# Indicaciones del equipo para este chat\n- NUEVA (", $llamada['sistema'][1]);
+        $this->assertStringContainsString('cuesta 35. Se llama Collar Luna dorado', $llamada['sistema'][1]);
+        $this->assertStringNotContainsString('cuesta 35', json_encode(array_slice($llamada['mensajes'], 0, -1), JSON_UNESCAPED_UNICODE));
+        $this->assertStringContainsString('el equipo te dejó una indicación nueva', end($llamada['mensajes'])['content'][0]['text']);
+
+        $venta = Venta::firstOrFail();
+        $this->assertEquals(35, (float) $venta->monto_total);
+        $this->assertSame($qr->id, $venta->id_qr);
+        $this->assertSame('Collar Luna dorado', $venta->items_live[0]['descripcion']);
+        $this->assertSame('leido', WhatsappMensaje::where('direccion', 'interno')->value('estado'));
+
+        // WhatsApp got the bot's question, the QR and the bot's text: never the note.
+        $envios = $this->enviosWhatsapp();
+        $this->assertCount(3, $envios);
+        $this->assertStringNotContainsString('cuesta 35', json_encode($envios));
+
+        // Later the note is only context.
+        $this->claude->respuestas = [FakeClaude::texto('¡Gracias!')];
+        $this->webhook([$this->texto('Ya pagué', 'wamid.2')]);
+        $this->assertStringContainsString('- Ya la tuviste en cuenta (', end($this->claude->llamadas)['sistema'][1]);
+    }
+
+    public function test_a_note_kept_for_later_does_not_call_the_bot_or_change_the_chat_list(): void
+    {
+        $contacto = WhatsappContacto::create(['wa_id' => '59170000001', 'nombre' => 'Ana', 'ultimo_entrante_at' => now(), 'ultimo_mensaje_at' => now(), 'modo' => 'humano']);
+        $contacto->mensajes()->create(['direccion' => 'entrante', 'autor' => 'cliente', 'tipo' => 'texto', 'texto' => '¿Tienen el collar dorado?', 'estado' => 'recibido']);
+        $admin = $this->admin();
+
+        $this->actingAs($admin)->postJson("/admin/whatsapp/chats/{$contacto->id}/nota-bot", ['texto' => 'Sí hay en dorado', 'responder' => false])
+            ->assertOk()->assertJsonPath('aviso', 'Indicación guardada. El bot la tendrá en cuenta la próxima vez que responda este chat.');
+        $this->actingAs($admin)->postJson("/admin/whatsapp/chats/{$contacto->id}/nota-bot", ['texto' => ''])->assertJsonValidationErrors('texto');
+
+        $this->assertSame([], $this->claude->llamadas);
+        $this->assertSame([], $this->enviosWhatsapp());
+        $this->assertSame('humano', $contacto->fresh()->modo);
+        $this->actingAs($admin)->get('/admin/whatsapp')->assertInertia(fn ($p) => $p->where('contactos.0.ultimo.texto', '¿Tienen el collar dorado?'));
+
+        // Back with the bot, the customer's question still waits for an answer (the note is not a reply).
+        $contacto->update(['modo' => 'bot']);
+        $this->travel(30)->seconds();
+        $this->assertSame([$contacto->id], app(\App\Services\Chatbot\Control::class)->chatsPorResponder()->pluck('id')->all());
+    }
+
+    public function test_a_price_the_team_wrote_is_not_sent_to_review(): void
+    {
+        QrCobro::create(['monto' => 0, 'url_imagen' => 'qr/libre.png', 'reutilizable' => true]);
+        $contacto = WhatsappContacto::create(['wa_id' => '59170000001', 'ultimo_entrante_at' => now(), 'ultimo_mensaje_at' => now()]);
+        $this->captura($contacto, 'mio');
+        $this->claude->respuestas = [
+            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Juego de collar y aretes', 'precio' => 450, 'cantidad' => 1]]]),
+            FakeClaude::texto('Te envié el QR.'),
+        ];
+
+        $this->actingAs($this->admin())->postJson("/admin/whatsapp/chats/{$contacto->id}/nota-bot", ['texto' => 'Es el juego completo, cuesta 450', 'responder' => true])->assertOk();
+
+        $this->assertEquals(450, (float) Venta::firstOrFail()->monto_total);
+        $this->assertSame('bot', $contacto->fresh()->modo);
+        $this->assertNull($contacto->fresh()->pedido_por_revisar);
+    }
+
+    public function test_an_order_the_bot_could_not_register_is_kept_to_create_it_in_one_step(): void
+    {
+        $this->claude->respuestas = [
+            fn () => FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Producto del live', 'precio' => 450, 'cantidad' => 1, 'imagen' => WhatsappMensaje::where('tipo', 'imagen')->value('id')]]]),
+            FakeClaude::texto('En un momento alguien del equipo te confirma.'),
+        ];
+        $this->webhook([$this->imagen('wamid.1', 'mio 450')]);
+
+        $contacto = WhatsappContacto::firstOrFail();
+        $this->assertDatabaseCount('ventas', 0);
+        $this->assertSame('precio de Bs 450, más alto que el máximo normal de Bs 300', $contacto->pedido_por_revisar['motivo']);
+        $this->assertEquals(450, $contacto->pedido_por_revisar['productos'][0]['precio']);
+        $this->assertSame(WhatsappMensaje::where('tipo', 'imagen')->value('id'), $contacto->pedido_por_revisar['productos'][0]['imagen']);
+
+        // The team fixes the price and creates it; the draft goes away.
+        $admin = $this->admin();
+        $this->actingAs($admin)->get("/admin/whatsapp?c={$contacto->id}")->assertInertia(fn ($p) => $p->where('seleccionado.contacto.pedido_por_revisar.productos.0.precio', 450));
+        $this->actingAs($admin)->postJson("/admin/whatsapp/chats/{$contacto->id}/pedidos", ['productos' => [['precio' => 45, 'cantidad' => 1, 'imagen' => $contacto->pedido_por_revisar['productos'][0]['imagen']]]])->assertOk();
+        $this->assertNull($contacto->fresh()->pedido_por_revisar);
+        $this->assertEquals(45, (float) Venta::firstOrFail()->monto_total);
+
+        // Or it is dismissed.
+        $contacto->update(['pedido_por_revisar' => ['motivo' => 'x', 'productos' => []]]);
+        $this->actingAs($admin)->deleteJson("/admin/whatsapp/chats/{$contacto->id}/pedido-por-revisar")->assertOk();
+        $this->assertNull($contacto->fresh()->pedido_por_revisar);
+    }
+
+    public function test_staff_create_an_order_by_hand_from_the_screenshots_and_send_its_qr(): void
+    {
+        $qr = QrCobro::create(['monto' => 55, 'url_imagen' => 'qr/55.png', 'reutilizable' => true]);
+        $contacto = WhatsappContacto::create(['wa_id' => '59170000001', 'ultimo_entrante_at' => now(), 'ultimo_mensaje_at' => now(), 'modo' => 'humano']);
+        $collar = $this->captura($contacto, 'mio', 'whatsapp/2026/12/collar.jpg');
+        $aretes = $this->captura($contacto, 'y estos', 'whatsapp/2026/12/aretes.jpg');
+        $otro = WhatsappContacto::create(['wa_id' => '59170000002']);
+        $ajena = $this->captura($otro, 'mio', 'whatsapp/2026/12/ajena.jpg');
+        $admin = $this->admin();
+
+        $this->actingAs($admin)->getJson("/admin/whatsapp/chats/{$contacto->id}/capturas")
+            ->assertJsonPath('capturas.0.id', $aretes->id)->assertJsonPath('capturas.1.id', $collar->id)->assertJsonCount(2, 'capturas');
+
+        $url = "/admin/whatsapp/chats/{$contacto->id}/pedidos";
+        $this->actingAs($admin)->postJson($url, ['productos' => []])->assertJsonValidationErrors('productos');
+        $this->actingAs($admin)->postJson($url, ['productos' => [['cantidad' => 1]]])->assertJsonValidationErrors('productos.0.precio');
+        $this->actingAs($admin)->postJson($url, ['productos' => [['precio' => 20, 'cantidad' => 1, 'imagen' => $ajena->id]]])
+            ->assertStatus(422)->assertJsonPath('error', "No hay una imagen {$ajena->id} del cliente en este chat.");
+
+        $respuesta = $this->actingAs($admin)->postJson($url, [
+            'productos' => [
+                ['descripcion' => 'Collar Luna', 'precio' => 35, 'cantidad' => 1, 'imagen' => $collar->id],
+                ['descripcion' => '', 'precio' => '10', 'cantidad' => 2, 'imagen' => $aretes->id],
+            ],
+            'nombre_entrega' => 'Ana  Pérez',
+            'punto_entrega' => 'El Ceibo',
+            'enviar_qr' => true,
+        ])->assertOk();
+
+        $venta = Venta::firstOrFail();
+        $this->assertSame("Pedido #{$venta->id} creado por Bs 55.00. Se le envió el QR de Bs 55.00.", $respuesta->json('aviso'));
+        $this->assertEquals(55, (float) $venta->monto_total);
+        $this->assertSame(['Collar Luna', 'Producto del live'], array_column($venta->items_live, 'descripcion'));
+        $this->assertSame(['whatsapp/2026/12/collar.jpg', 'whatsapp/2026/12/aretes.jpg'], array_column($venta->items_live, 'imagen'));
+        $this->assertSame(['Ana Pérez', 'El Ceibo', $qr->id], [$venta->nombre_entrega, $venta->punto_entrega, $venta->id_qr]);
+        $this->assertSame('humano', $contacto->fresh()->modo); // creating an order doesn't change who attends the chat
+
+        $qrEnviado = $this->enviosWhatsapp()[0];
+        $this->assertStringContainsString("Pedido #{$venta->id}: Bs 55.00", $qrEnviado['image']['caption']);
+        $this->assertSame('humano', WhatsappMensaje::where('direccion', 'saliente')->value('autor'));
+
+        $this->actingAs($admin)->getJson("/admin/whatsapp/chats/{$contacto->id}/capturas")->assertJsonPath('capturas.1.en_pedido', $venta->id);
+    }
+
+    public function test_staff_fix_an_order_and_a_new_total_needs_a_new_qr(): void
+    {
+        $venta = $this->pedidoConQr(30);
+        $contacto = $venta->contactoWhatsapp;
+        $collar = $this->captura($contacto);
+        $admin = $this->admin();
+        $url = "/admin/whatsapp/pedidos/{$venta->id}/editar";
+
+        // The chat shows what the form needs.
+        $this->actingAs($admin)->get("/admin/whatsapp?c={$contacto->id}")->assertInertia(fn ($p) => $p
+            ->where('seleccionado.pedidos.0.edicion.productos.0.precio', 30)
+            ->where('seleccionado.pedidos.0.edicion.productos_editables', true));
+
+        $respuesta = $this->actingAs($admin)->postJson($url, [
+            'productos' => [
+                ['descripcion' => 'Collar Luna', 'precio' => 30, 'cantidad' => 1, 'imagen' => $collar->id],
+                ['descripcion' => 'Aretes', 'precio' => 15, 'cantidad' => 2],
+            ],
+            'nombre_entrega' => 'Ana',
+            'punto_entrega' => 'Faro Murillo',
+        ])->assertOk();
+
+        $venta->refresh();
+        $this->assertEquals(60, (float) $venta->monto_total);
+        $this->assertNull($venta->id_qr); // the Bs 30 QR no longer fits
+        $this->assertSame('whatsapp/2026/12/collar.jpg', $venta->items_live[0]['imagen']);
+        $this->assertSame(['Ana', 'Faro Murillo'], [$venta->nombre_entrega, $venta->punto_entrega]);
+        $this->assertStringContainsString('ahora el total es Bs 60.00. Todavía no se le envió el QR del nuevo total.', $respuesta->json('aviso'));
+        $this->assertSame([], $this->enviosWhatsapp());
+
+        // With a new total and the box ticked, the open-amount QR goes with the amount.
+        $libre = QrCobro::create(['monto' => 0, 'url_imagen' => 'qr/libre.png', 'reutilizable' => true]);
+        $this->actingAs($admin)->postJson($url, ['productos' => [['descripcion' => 'Collar Luna', 'precio' => 40, 'cantidad' => 1, 'imagen' => $collar->id]], 'enviar_qr' => true])
+            ->assertOk()->assertJsonPath('aviso', "Pedido #{$venta->id} guardado: ahora el total es Bs 40.00. Se le envió el QR de monto libre, con el total (Bs 40.00) en el texto.");
+        $this->assertSame($libre->id, $venta->fresh()->id_qr);
+
+        // After a partial payment the total can't go down to what was paid.
+        $venta->update(['monto_pagado' => 25, 'pagos' => [['monto' => 25]]]);
+        $this->actingAs($admin)->postJson($url, ['productos' => [['precio' => 25, 'cantidad' => 1]]])
+            ->assertStatus(422)->assertJsonPath('error', 'El total no puede quedar en Bs 25.00: ya pagó Bs 25.00. Si con eso está todo pagado, usa «Dar por pagado así».');
+
+        // A paid order keeps its products; its pickup data can still be fixed.
+        $venta->update(['estado' => 'pagado']);
+        $this->actingAs($admin)->postJson($url, ['productos' => [['precio' => 10, 'cantidad' => 1]]])->assertStatus(422);
+        $this->actingAs($admin)->postJson($url, ['nombre_entrega' => 'Ana Pérez', 'punto_entrega' => 'El Ceibo'])->assertOk();
+        $this->assertSame(['Ana Pérez', 'El Ceibo'], [$venta->fresh()->nombre_entrega, $venta->fresh()->punto_entrega]);
+        $this->assertEquals(40, (float) $venta->fresh()->monto_total);
+    }
+
+    public function test_the_ai_puts_the_order_together_from_the_chat_without_saving_or_sending_anything(): void
+    {
+        $contacto = WhatsappContacto::create(['wa_id' => '59170000001', 'ultimo_entrante_at' => now(), 'ultimo_mensaje_at' => now(), 'modo' => 'humano']);
+        $collar = $this->captura($contacto, 'mio 35');
+        $contacto->mensajes()->create(['direccion' => 'saliente', 'autor' => 'humano', 'tipo' => 'texto', 'texto' => 'Ese collar es el Luna dorado, caserita', 'estado' => 'enviado']);
+        $this->claude->respuestas = [FakeClaude::herramienta('proponer_pedido', ['productos' => [
+            ['descripcion' => 'Collar Luna dorado', 'precio' => 35, 'cantidad' => 1, 'imagen' => $collar->id],
+            ['descripcion' => 'Aretes', 'precio' => '20', 'cantidad' => 1, 'imagen' => 99999],
+        ]])];
+        $admin = $this->admin();
+
+        $this->actingAs($admin)->postJson("/admin/whatsapp/chats/{$contacto->id}/armar-pedido")->assertOk()->assertExactJson(['productos' => [
+            ['descripcion' => 'Collar Luna dorado', 'precio' => 35, 'cantidad' => 1, 'imagen' => $collar->id],
+            ['descripcion' => 'Aretes', 'precio' => 20, 'cantidad' => 1, 'imagen' => null], // not a screenshot of this chat
+        ]]);
+
+        $llamada = $this->claude->llamadas[0];
+        $this->assertSame(['proponer_pedido'], array_column($llamada['herramientas'], 'name'));
+        $this->assertStringContainsString('[Escrito por una persona del equipo] Ese collar es el Luna dorado', json_encode($llamada['mensajes'], JSON_UNESCAPED_UNICODE));
+        $this->assertStringContainsString('te pide que armes el pedido', end($llamada['mensajes'])['content'][0]['text']);
+        $this->assertDatabaseCount('ventas', 0);
+        $this->assertSame([], $this->enviosWhatsapp());
+
+        $this->claude->respuestas = [FakeClaude::texto('No veo ningún producto pedido.')];
+        $this->actingAs($admin)->postJson("/admin/whatsapp/chats/{$contacto->id}/armar-pedido")
+            ->assertStatus(422)->assertJsonPath('error', 'La IA no encontró qué pedido armar: No veo ningún producto pedido.');
     }
 }
 

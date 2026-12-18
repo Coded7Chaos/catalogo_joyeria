@@ -1,5 +1,6 @@
 import { Link, router } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
+import EditorPedido from '@/Components/Admin/Chats/EditorPedido';
 import WhatsappLayout, { boton, botonSuave, dinero, fecha, input, tarjeta, Ventana } from '@/Components/Admin/Whatsapp';
 
 const pestanas = [
@@ -233,8 +234,10 @@ function Cobrar({ p }) {
     );
 }
 
-function Pedido({ p }) {
+function Pedido({ p, alAviso }) {
     const [etiqueta, color] = estadoDe(p);
+    const [editando, setEditando] = useState(false);
+    const editable = p.estado !== 'cancelado' && p.edicion?.id_contacto;
 
     return (
         <li className={`${tarjeta} p-4 sm:p-5`}>
@@ -243,6 +246,11 @@ function Pedido({ p }) {
                     <div className="flex flex-wrap items-center gap-2">
                         <span className="text-lg font-medium text-tinta">Pedido #{p.id}</span>
                         <span className={`rounded-full px-2.5 py-0.5 text-[11px] uppercase tracking-wider ${color}`}>{etiqueta}</span>
+                        {editable && (
+                            <button type="button" onClick={() => setEditando(true)} className="rounded-full border border-joya-border px-3 py-0.5 text-xs text-joya-gray hover:border-vino hover:text-vino">
+                                Editar pedido
+                            </button>
+                        )}
                     </div>
                     <div className="text-xs text-joya-gray">Venta del {fecha(p.fecha)}</div>
                 </div>
@@ -365,6 +373,17 @@ function Pedido({ p }) {
             )}
 
             {p.estado === 'pendiente' && <Cobrar p={p} />}
+
+            {editable && (
+                <EditorPedido
+                    abierto={editando}
+                    alCerrar={() => setEditando(false)}
+                    idContacto={p.edicion.id_contacto}
+                    pedido={p.edicion}
+                    ventanaAbierta={Boolean(p.contacto?.ultimo_entrante_at) && Date.now() - new Date(p.contacto.ultimo_entrante_at).getTime() < 24 * 3600 * 1000}
+                    alGuardar={(aviso) => router.reload({ preserveScroll: true, onSuccess: () => alAviso(aviso) })}
+                />
+            )}
         </li>
     );
 }
@@ -407,6 +426,7 @@ function Buscador({ filtro, estado }) {
 
 export default function Pedidos({ pedidos, estado, filtro, conteos }) {
     const buscando = Boolean(filtro);
+    const [aviso, setAviso] = useState('');
     const pdf = `/admin/whatsapp/pedidos/etiquetas?${new URLSearchParams(buscando ? { q: filtro } : { estado })}`;
 
     return (
@@ -455,12 +475,21 @@ export default function Pedidos({ pedidos, estado, filtro, conteos }) {
                 )
             )}
 
+            {aviso && (
+                <div className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm font-medium text-green-700">
+                    <span>{aviso}</span>
+                    <button type="button" onClick={() => setAviso('')} className="text-green-700/70 hover:text-green-900" aria-label="Cerrar aviso">
+                        ✕
+                    </button>
+                </div>
+            )}
+
             {pedidos.data.length === 0 ? (
                 <div className={`${tarjeta} p-10 text-center text-sm text-joya-gray`}>{buscando ? 'Ningún pedido coincide con la búsqueda.' : 'No hay pedidos aquí.'}</div>
             ) : (
                 <ul className="space-y-4">
                     {pedidos.data.map((p) => (
-                        <Pedido key={p.id} p={p} />
+                        <Pedido key={p.id} p={p} alAviso={setAviso} />
                     ))}
                 </ul>
             )}

@@ -115,6 +115,19 @@ class Mensajeria
         return true;
     }
 
+    /** A note from the team that only the bot reads. It is never sent to WhatsApp. */
+    public function notaParaBot(WhatsappContacto $contacto, string $texto, int $idAdmin): WhatsappMensaje
+    {
+        return $contacto->mensajes()->create([
+            'direccion' => WhatsappMensaje::INTERNO,
+            'autor' => 'humano',
+            'tipo' => 'texto',
+            'texto' => $texto,
+            'id_admin' => $idAdmin,
+            'estado' => 'pendiente',
+        ]);
+    }
+
     /** Sends a text to the contact, stores it and returns the stored message (failed sends are stored too). */
     public function enviarTexto(WhatsappContacto $contacto, string $texto, string $autor, ?int $idAdmin = null, ?WhatsappMensaje $respondeA = null): WhatsappMensaje
     {
