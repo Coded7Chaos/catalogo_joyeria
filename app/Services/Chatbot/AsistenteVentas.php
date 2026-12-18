@@ -6,6 +6,7 @@ use App\Models\QrCobro;
 use App\Models\Venta;
 use App\Models\WhatsappContacto;
 use App\Models\WhatsappMensaje;
+use App\Services\Auditoria;
 use App\Services\Avisos\Avisos;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
@@ -49,8 +50,7 @@ class AsistenteVentas
         private Pedidos $pedidos,
         private Control $control,
         private WhatsappCliente $whatsapp,
-    ) {
-    }
+    ) {}
 
     /** What the bot reads when a person asks it to act on a note and the customer wrote nothing new. */
     private const AVISO_NOTA = '[Aviso del sistema, no es del cliente: el equipo te dejó una indicación nueva para este chat (está en «Indicaciones del equipo para este chat»). Síguela ahora. El cliente no escribió nada nuevo.]';
@@ -251,6 +251,7 @@ class AsistenteVentas
     public function pasarAPersona(WhatsappContacto $contacto, string $motivo): void
     {
         $contacto->update(['modo' => 'humano', 'motivo_humano' => mb_strimwidth($motivo, 0, 250, '…')]);
+        Auditoria::delBot('chat.a_persona', 'chat', $contacto, "Pasó el chat de {$contacto->nombre_visible} a una persona: {$contacto->motivo_humano}");
         app(Avisos::class)->chatParaPersona($contacto, $contacto->motivo_humano);
     }
 
@@ -362,6 +363,9 @@ class AsistenteVentas
 
         [$venta, $qr] = $this->pedidos->registrarDelLive($contacto, $productos);
         $monto = config('chatbot.moneda').' '.number_format((float) $venta->monto_total, 2);
+        if ($qr !== 'igual') {
+            Auditoria::delBot('pedido.registrado_por_bot', 'pedido', $venta, "Registró el pedido #{$venta->id} de {$contacto->nombre_visible} por {$monto}: ".Pedidos::resumenProductos($venta->items_live).'.');
+        }
         $libre = $venta->qr && $this->pedidos->esMontoLibre($venta->qr);
 
         $resultado = ['pedido' => $venta->id, 'total' => $monto];
@@ -463,6 +467,9 @@ class AsistenteVentas
                 .'Si el cliente ya dijo qué productos quiere y sus precios, usa registrar_pedido.'];
         }
 
+        Auditoria::delBot('pedido.entrega_por_bot', 'pedido', $venta, "Guardó la entrega del pedido #{$venta->id}: "
+            .($venta->nombre_entrega ?: 'sin nombre').', '.($venta->punto_entrega ?: 'sin punto').'.');
+
         return ['pedido' => $venta->id, 'guardado' => 'Nombre y punto de entrega guardados.'];
     }
 
@@ -491,6 +498,7 @@ class AsistenteVentas
         }
         if (blank($venta->url_comprobante)) {
             $venta->update(['url_comprobante' => $ruta]);
+            Auditoria::delBot('pedido.comprobante', 'pedido', $venta, "Guardó el comprobante que mandó {$contacto->nombre_visible} para el pedido #{$venta->id}.");
             app(Avisos::class)->comprobante($venta);
         }
 

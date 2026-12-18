@@ -14,6 +14,7 @@ const pestanas = [
     { key: 'qr', label: 'QR de cobro', href: '/admin/whatsapp/qr' },
     { key: 'contactos', label: 'Contactos', href: '/admin/whatsapp/contactos' },
     { key: 'ajustes', label: 'Información del bot', href: '/admin/whatsapp/ajustes' },
+    { key: 'auditoria', label: 'Auditoría', href: '/admin/whatsapp/auditoria' },
 ];
 
 export function dinero(monto, moneda = 'Bs') {

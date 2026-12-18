@@ -788,6 +788,7 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertStringContainsString('¿Nos confirmas que lo dejamos en Paquetería centro, a nombre de Dadiva Gutierrez?', $texto);
         $this->assertSame(1, $venta->fresh()->avisos_ventana);
         $this->assertSame('bot', WhatsappMensaje::latest('id')->first()->autor);
+        $this->assertDatabaseHas('auditoria', ['accion' => 'chat.aviso_ventana', 'id_admin' => null, 'autor' => 'Bot', 'id_objeto' => $venta->id_contacto_whatsapp]);
 
         // She answers, the window opens again, and a day later she gets a second and last notice.
         $venta->contactoWhatsapp->update(['ultimo_entrante_at' => $this->laPaz('2026-12-16 12:00')]);
@@ -2187,6 +2188,90 @@ class ChatbotWhatsappTest extends TestCase
         $this->claude->respuestas = [FakeClaude::texto('No veo ningún producto pedido.')];
         $this->actingAs($admin)->postJson("/admin/whatsapp/chats/{$contacto->id}/armar-pedido")
             ->assertStatus(422)->assertJsonPath('error', 'La IA no encontró qué pedido armar: No veo ningún producto pedido.');
+    }
+
+    // ── Editar un producto desde la tarjeta del pedido, y la auditoría ──
+
+    private function fotoSubida(Cliente $admin): string
+    {
+        return $this->actingAs($admin)->post('/admin/whatsapp/pedidos/foto', ['foto' => UploadedFile::fake()->createWithContent('brillo.png', $this->png(600, 600))])
+            ->assertOk()->json('foto');
+    }
+
+    public function test_on_a_paid_order_staff_change_a_product_photo_and_name_but_not_its_price(): void
+    {
+        $venta = $this->pedidoPagado('2026-12-15 15:00');
+        $admin = Cliente::factory()->create(['role' => 'admin', 'nombre' => 'Nicole']);
+        $foto = $this->fotoSubida($admin);
+
+        $this->actingAs($admin)->postJson("/admin/whatsapp/pedidos/{$venta->id}/productos/0", ['descripcion' => 'Brillito coquette tono 1', 'cantidad' => 1, 'precio' => 20, 'foto' => $foto])
+            ->assertOk()->assertJsonPath('aviso', 'Producto guardado.');
+        $item = $venta->fresh()->items_live[0];
+        $this->assertSame(['Brillito coquette tono 1', 1, $foto], [$item['descripcion'], $item['cantidad'], $item['imagen']]);
+
+        $registro = \App\Models\Auditoria::latest('id')->first();
+        $this->assertSame([$admin->id, 'Nicole', 'pedido.producto_editado', 'pedido', $venta->id], [$registro->id_admin, $registro->autor, $registro->accion, $registro->tipo, $registro->id_objeto]);
+        $this->assertSame(['Foto', 'Nombre'], array_column($registro->cambios, 'campo'));
+        $this->assertSame(['Producto del live', 'Brillito coquette tono 1'], [$registro->cambios[1]['antes'], $registro->cambios[1]['despues']]);
+
+        // Paid: what was paid must keep matching the total.
+        $this->actingAs($admin)->postJson("/admin/whatsapp/pedidos/{$venta->id}/productos/0", ['descripcion' => 'Brillito', 'cantidad' => 2, 'precio' => 20])
+            ->assertStatus(422)->assertJsonPath('error', 'La cantidad y el precio solo se pueden cambiar mientras el pedido está por cobrar: este ya está pagado.');
+        $this->assertSame(20.0, (float) $venta->fresh()->monto_total);
+        $this->assertSame('Brillito coquette tono 1', $venta->fresh()->items_live[0]['descripcion']);
+
+        $this->actingAs($admin)->postJson("/admin/whatsapp/pedidos/{$venta->id}/productos/0", ['quitar_foto' => true])->assertOk();
+        $this->assertNull($venta->fresh()->items_live[0]['imagen']);
+        $this->actingAs($admin)->postJson("/admin/whatsapp/pedidos/{$venta->id}/productos/3", ['descripcion' => 'Otro'])->assertStatus(422);
+        $this->actingAs($admin)->postJson("/admin/whatsapp/pedidos/{$venta->id}/productos/0", ['foto' => '../.env'])->assertStatus(422);
+        $this->assertSame(2, \App\Models\Auditoria::where('accion', 'pedido.producto_editado')->count());
+    }
+
+    public function test_while_waiting_for_payment_a_new_quantity_changes_the_total_and_frees_a_fixed_qr(): void
+    {
+        $venta = $this->pedidoConQr(20);
+        $qr = $venta->qr;
+        $qr->update(['estado' => 'asignado', 'id_venta' => $venta->id, 'reutilizable' => false]);
+        $admin = $this->admin();
+
+        $this->actingAs($admin)->postJson("/admin/whatsapp/pedidos/{$venta->id}/productos/0", ['descripcion' => 'Aretes', 'cantidad' => 2, 'precio' => '15.50'])
+            ->assertOk()->assertJsonPath('aviso', 'Producto guardado. El total del pedido ahora es Bs 31.00. Todavía no se le envió el QR del nuevo total: envíaselo desde la tarjeta.');
+
+        $venta->refresh();
+        $this->assertSame([31.0, null], [(float) $venta->monto_total, $venta->id_qr]);
+        $this->assertSame('disponible', $qr->fresh()->estado);
+        $cambios = collect(\App\Models\Auditoria::latest('id')->first()->cambios)->keyBy('campo');
+        $this->assertSame([1, 2], [$cambios['Cantidad']['antes'], $cambios['Cantidad']['despues']]);
+        $this->assertSame([20.0, 31.0], [(float) $cambios['Total del pedido']['antes'], (float) $cambios['Total del pedido']['despues']]);
+        $this->assertSame([], $this->enviosWhatsapp()); // nothing goes to the customer
+    }
+
+    public function test_the_audit_page_shows_who_changed_what_and_what_the_bot_did(): void
+    {
+        $venta = $this->pedidoPagado('2026-12-15 15:00');
+        $nicole = Cliente::factory()->create(['role' => 'admin', 'nombre' => 'Nicole']);
+        $mila = Cliente::factory()->create(['role' => 'admin', 'nombre' => 'Mila']);
+
+        $this->actingAs($nicole)->post("/admin/whatsapp/pedidos/{$venta->id}/entregado")->assertSessionHasNoErrors();
+        $this->actingAs($mila)->put('/admin/whatsapp/ajustes', ['chatbot_precio_maximo' => '500'])->assertSessionHasNoErrors();
+        app(\App\Services\Chatbot\AsistenteVentas::class)->pasarAPersona($venta->contactoWhatsapp, 'Pide un descuento');
+
+        $pagina = fn (string $url) => $this->actingAs($mila)->get($url)->assertOk()->viewData('page')['props'];
+        $todo = $pagina('/admin/whatsapp/auditoria');
+        $this->assertSame(['Bot', 'Mila', 'Nicole'], array_column($todo['registros']['data'], 'autor'));
+        $this->assertSame("Marcó como entregado el pedido #{$venta->id}.", $todo['registros']['data'][2]['descripcion']);
+        $this->assertSame("/admin/whatsapp/pedidos?pedido={$venta->id}", $todo['registros']['data'][2]['enlace']);
+        $this->assertSame(['Mila', 'Nicole'], array_column($todo['personas'], 'nombre'));
+        $ajuste = $todo['registros']['data'][1]['cambios'][0];
+        $this->assertSame(['Precio máximo normal', '300', '500'], [$ajuste['campo'], $ajuste['antes'], $ajuste['despues']]);
+
+        $this->assertSame(['Bot'], array_column($pagina('/admin/whatsapp/auditoria?quien=bot')['registros']['data'], 'autor'));
+        $this->assertSame(['Nicole'], array_column($pagina("/admin/whatsapp/auditoria?quien={$nicole->id}")['registros']['data'], 'autor'));
+        $this->assertSame(['Nicole'], array_column($pagina("/admin/whatsapp/auditoria?pedido={$venta->id}")['registros']['data'], 'autor'));
+        $this->assertSame(['Mila'], array_column($pagina('/admin/whatsapp/auditoria?tipo=ajustes')['registros']['data'], 'autor'));
+        $this->assertCount(1, $pagina('/admin/whatsapp/auditoria?q=descuento')['registros']['data']);
+
+        $this->actingAs(Cliente::factory()->create(['role' => 'cliente']))->get('/admin/whatsapp/auditoria')->assertRedirect('/');
     }
 }
 

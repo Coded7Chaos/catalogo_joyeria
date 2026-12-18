@@ -3,6 +3,7 @@
 namespace App\Services\Chatbot;
 
 use App\Models\Venta;
+use App\Services\Auditoria;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -43,6 +44,8 @@ class AvisoVentana
             }
 
             $this->mensajeria->enviarTexto($contacto, $this->mensaje($ventas), 'bot');
+            Auditoria::delBot('chat.aviso_ventana', 'chat', $contacto, 'Le escribió a '.$contacto->nombre_visible.' antes de que se cierren las 24 horas (pedido #'
+                .$ventas->pluck('id')->implode(' y #').').');
 
             // Counted even if WhatsApp refused it, so a failing chat is not retried every few minutes.
             Venta::whereIn('id', $ventas->pluck('id'))->update([

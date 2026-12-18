@@ -1,6 +1,7 @@
 import { Link, router } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 import EditorPedido from '@/Components/Admin/Chats/EditorPedido';
+import ProductoDelPedido, { IconoLapiz } from '@/Components/Admin/Pedidos/ProductoDelPedido';
 import WhatsappLayout, { boton, botonSuave, dinero, fecha, input, tarjeta, Ventana } from '@/Components/Admin/Whatsapp';
 
 const pestanas = [
@@ -249,7 +250,15 @@ function Cobrar({ p }) {
     );
 }
 
-function Pedido({ p, alAviso }) {
+/** "a las 05:25 p. m." today; "el 17 dic a las 05:25 p. m." another day. */
+function cuando(iso) {
+    const d = new Date(iso);
+    const hora = d.toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' });
+    if (d.toDateString() === new Date().toDateString()) return `a las ${hora}`;
+    return `el ${d.toLocaleDateString('es-BO', { day: 'numeric', month: 'short' })} a las ${hora}`;
+}
+
+function Pedido({ p, alAviso, buscando }) {
     const [etiqueta, color] = estadoDe(p);
     const [editando, setEditando] = useState(false);
     const editable = p.estado !== 'cancelado' && p.edicion?.id_contacto;
@@ -260,12 +269,8 @@ function Pedido({ p, alAviso }) {
                 <div>
                     <div className="flex flex-wrap items-center gap-2">
                         <span className="text-lg font-medium text-tinta">Pedido #{p.id}</span>
-                        <span className={`rounded-full px-2.5 py-0.5 text-[11px] uppercase tracking-wider ${color}`}>{etiqueta}</span>
-                        {editable && (
-                            <button type="button" onClick={() => setEditando(true)} className="rounded-full border border-joya-border px-3 py-0.5 text-xs text-joya-gray hover:border-vino hover:text-vino">
-                                Editar pedido
-                            </button>
-                        )}
+                        {/* In a tab the state is already known; a search mixes every tab, so there it shows. */}
+                        {buscando && <span className={`rounded-full px-2.5 py-0.5 text-[11px] uppercase tracking-wider ${color}`}>{etiqueta}</span>}
                     </div>
                     <div className="text-xs text-joya-gray">Venta del {fecha(p.fecha)}</div>
                 </div>
@@ -299,7 +304,12 @@ function Pedido({ p, alAviso }) {
                     <dt className="text-[11px] uppercase tracking-wider text-joya-gray">Punto de entrega</dt>
                     <dd className="text-tinta">{p.punto_entrega || <span className="text-joya-gray">Todavía no lo eligió</span>}</dd>
                 </div>
-                <div className="flex items-center sm:justify-end">
+                <div className="flex items-center gap-2 sm:justify-end">
+                    {editable && (
+                        <button type="button" onClick={() => setEditando(true)} className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-joya-border bg-white text-tinta hover:border-vino hover:text-vino" aria-label={`Editar pedido #${p.id}`} title="Editar pedido">
+                            <IconoLapiz className="h-[18px] w-[18px]" />
+                        </button>
+                    )}
                     {p.contacto && (
                         <Link href={`/admin/whatsapp?c=${p.contacto.id}`} className={botonSuave}>
                             Ver chat
@@ -313,19 +323,7 @@ function Pedido({ p, alAviso }) {
                     {p.items.length > 0 && (
                         <ul className="flex flex-wrap gap-3">
                             {p.items.map((it, i) => (
-                                <li key={i} className="w-28 text-xs sm:w-36">
-                                    {it.imagen ? (
-                                        <a href={it.imagen} target="_blank" rel="noreferrer">
-                                            <img src={it.imagen} alt={it.descripcion} className="aspect-square w-full rounded-lg border border-joya-border object-cover" />
-                                        </a>
-                                    ) : (
-                                        <div className="grid aspect-square w-full place-items-center rounded-lg border border-dashed border-joya-border text-joya-gray">Sin captura</div>
-                                    )}
-                                    <div className="mt-1 font-medium text-tinta">
-                                        {it.cantidad} × {dinero(it.precio)}
-                                    </div>
-                                    <div className="text-joya-gray">{it.descripcion}</div>
-                                </li>
+                                <ProductoDelPedido key={`${i}-${it.descripcion}-${it.imagen}`} pedido={p} item={it} indice={i} alAviso={alAviso} />
                             ))}
                         </ul>
                     )}
@@ -369,7 +367,7 @@ function Pedido({ p, alAviso }) {
                 <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-joya-border pt-4">
                     {p.entregado_at ? (
                         <>
-                            <span className="rounded-full bg-emerald-50 px-3 py-1 text-sm text-emerald-700">✓ Entregado · {fecha(p.entregado_at)}</span>
+                            <span className="rounded-full bg-emerald-50 px-3 py-1 text-sm text-emerald-700">✓ Marcado como entregado {cuando(p.entregado_at)}</span>
                             <button onClick={() => router.post(`/admin/whatsapp/pedidos/${p.id}/entregado`, {}, mantener)} className="text-xs text-joya-gray underline hover:text-vino">
                                 Deshacer
                             </button>
@@ -539,7 +537,7 @@ export default function Pedidos({ pedidos, estado, filtro, numero, conteos }) {
             ) : (
                 <ul className="space-y-4">
                     {pedidos.data.map((p) => (
-                        <Pedido key={p.id} p={p} alAviso={setAviso} />
+                        <Pedido key={p.id} p={p} alAviso={setAviso} buscando={buscando} />
                     ))}
                 </ul>
             )}

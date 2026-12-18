@@ -38,6 +38,16 @@ WhatsApp solo permite mensajes libres hasta 24 horas después del último mensaj
 
 Si un cliente tiene un pedido pagado sin entregar, el bot le escribe unas horas antes de que se cierre la ventana para que conteste y la ventana siga abierta. Cuando la conversación ya terminó, presiona **Cerrar chat** (arriba del chat, o en el menú ⋮ de la lista): mientras el chat esté cerrado el bot no le escribe por su cuenta. Si el cliente vuelve a escribir, el chat se abre solo; también puedes presionar **Reabrir chat**.
 
+## Editar un producto de un pedido
+
+En **Pedidos**, cada producto tiene su foto con un lápiz (en la computadora aparece al pasar el mouse; en el celular siempre se ve). El lápiz abre ahí mismo el producto para cambiar la foto, quitarla, y cambiar el nombre. La cantidad y el precio solo se cambian mientras el pedido está **por cobrar**: si ya está pagado, el total tiene que seguir cuadrando con lo que pagó la clienta. Un producto sin foto muestra un **+**: tócalo para elegir una imagen, o arrastra una imagen encima. Las fotos se guardan en el pedido; no se le envían a la clienta.
+
+El lápiz junto a **Ver chat** edita el pedido completo (nombre y punto de entrega, y los productos mientras está por cobrar).
+
+## Auditoría
+
+**WhatsApp > Auditoría** muestra quién cambió qué y cuándo: pedidos (pagos, entregas, cancelaciones, productos, notas, QR enviados), chats (tomar el control, aprobar, cerrar, archivar, eliminar), contactos, QR de cobro y la información del bot, con el valor de antes y el de después. También anota lo que el bot hizo por su cuenta: pedidos que registró, comprobantes que guardó, chats que pasó a una persona y avisos de 24 horas. Se filtra por tipo, por persona (o solo el bot), por número de pedido y por texto. Nada de aquí se puede editar ni borrar desde el panel.
+
 ## Configuración en el servidor (.env)
 
 Estos valores van en el `.env` del hosting, nunca en el código ni en el panel:
