@@ -52,8 +52,9 @@ class McpCatalogoTest extends TestCase
         $this->rpc('initialize', ['protocolVersion' => '2025-03-26', 'capabilities' => (object) [],
             'clientInfo' => ['name' => 'test', 'version' => '1']])->assertOk()->assertJsonPath('result.serverInfo.version', '1.0.0');
         $tools = $this->rpc('tools/list')->assertOk()->json('result.tools');
-        $this->assertCount(44, $tools);
+        $this->assertCount(45, $tools); // 44 of the catalog + inventario_revisar
         $tools = collect($tools)->keyBy('name');
+        $this->assertTrue($tools['inventario_revisar']['annotations']['readOnlyHint']);
         $this->assertTrue($tools['productos_obtener']['annotations']['readOnlyHint']);
         $this->assertTrue($tools['productos_eliminar']['annotations']['destructiveHint']);
         $this->assertSame(['nombre', 'id_categoria'], $tools['productos_crear']['inputSchema']['properties']['datos']['required']);
@@ -86,7 +87,8 @@ class McpCatalogoTest extends TestCase
     {
         $read = $this->admin->createToken('read', ['mcp:read'])->plainTextToken;
         $names = array_column($this->rpc('tools/list', token: $read)->assertOk()->json('result.tools'), 'name');
-        $this->assertCount(15, $names);
+        $this->assertCount(16, $names);
+        $this->assertContains('inventario_revisar', $names);
         $this->assertNotContains('productos_crear', $names);
         $this->assertNotContains('usuarios_listar', $names);
         $this->assertNotContains('imagenes_preparar_subida', $names);

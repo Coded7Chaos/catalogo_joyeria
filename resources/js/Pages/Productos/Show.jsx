@@ -267,12 +267,6 @@ export default function Show({ producto, ruta = [], relacionados, seo }) {
                                     {variante ? <Availability stock={variante.stock} /> : 'Agotado'}
                                 </dd>
                             </div>
-                            {variante?.sku && (
-                                <div className="flex justify-between gap-4 py-3">
-                                    <dt className="text-tinta/55">SKU</dt>
-                                    <dd>{variante.sku}</dd>
-                                </div>
-                            )}
                         </dl>
 
                         {/* Contact CTA */}

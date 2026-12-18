@@ -40,8 +40,11 @@ class CatalogoSchema
         $variant = [
             'sku' => $nullable($text(50)), 'precio' => ['type' => 'number', 'minimum' => 0, 'maximum' => 99999999.99],
             'stock' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 2147483647],
-            'valores' => [...$ids, 'description' => 'IDs de valores: máximo un valor por atributo.'], 'imagenes' => $images,
+            'valores' => [...$ids, 'description' => 'IDs de valores: máximo un valor por atributo.'],
+            'imagenes' => [...$images, 'description' => 'Galería completa: REEMPLAZA las fotos que ya tenía. Para sumar fotos sin perder las anteriores usa imagenes_agregar.'],
         ];
+        // Only when editing: photos added after the ones the variant already has.
+        $add = ['imagenes_agregar' => [...$images, 'description' => 'Fotos que se suman al final de la galería, sin borrar las que ya tenía (las URL repetidas se ignoran). Máximo 12 en total.']];
         $seo = ['slug' => $nullable($text(160)), 'descripcion' => $nullable($text(5000)),
             'meta_titulo' => $nullable($text(70)), 'meta_descripcion' => $nullable($text(170))];
 
@@ -50,10 +53,10 @@ class CatalogoSchema
                 ...($create ? ['variantes' => ['type' => 'array', 'maxItems' => 100,
                     'items' => self::object($variant, ['precio', 'stock'])]] : [
                         'variantes_new' => ['type' => 'array', 'maxItems' => 100, 'items' => self::object($variant, ['precio', 'stock'])],
-                        'variantes_update' => ['type' => 'array', 'maxItems' => 100, 'items' => self::object(['id' => $id, ...$variant], ['id'])],
+                        'variantes_update' => ['type' => 'array', 'maxItems' => 100, 'items' => self::object(['id' => $id, ...$variant, ...$add], ['id'])],
                         'variantes_delete' => $ids,
                     ])],
-            'variantes' => [...($create ? ['id_producto' => $id] : []), ...$variant],
+            'variantes' => [...($create ? ['id_producto' => $id] : []), ...$variant, ...($create ? [] : $add)],
             'categorias' => ['categoria' => $text(), 'parent_id' => [...$nullable($id), 'description' => 'ID padre para subcategoría; null para raíz.'],
                 ...$seo, 'imagen' => $nullable($text(2048)), 'orden' => $order],
             'atributos' => ['nombre' => $text(80), 'tipo' => ['type' => 'string', 'enum' => ['texto', 'color']],

@@ -83,7 +83,7 @@ class CatalogoManager
             if ($resource === 'usuarios' && $model?->id === $actor?->id && isset($data['role']) && $data['role'] !== 'admin') {
                 throw ValidationException::withMessages(['role' => 'No puedes quitarte el rol de administrador a ti mismo.']);
             }
-            $attributes = array_diff_key($data, array_flip(['tags', 'variantes', 'variantes_new', 'variantes_update', 'variantes_delete', 'valores', 'imagenes']));
+            $attributes = array_diff_key($data, array_flip(['tags', 'variantes', 'variantes_new', 'variantes_update', 'variantes_delete', 'valores', 'imagenes', 'imagenes_agregar']));
             $model = $model ? tap($model)->update($attributes) : CatalogoSchema::MODELS[$resource]::create($attributes);
             if ($resource === 'productos') {
                 if (array_key_exists('tags', $data)) {
@@ -114,12 +114,32 @@ class CatalogoManager
                 }
                 if (array_key_exists('imagenes', $data)) {
                     $model->guardarImagenes($data['imagenes']);
+                } elseif (array_key_exists('imagenes_agregar', $data)) {
+                    $this->agregarImagenes($model, $data['imagenes_agregar']);
                 }
                 Cache::forget('sitemap');
             }
 
             return ['datos' => $this->query($resource)->findOrFail($model->id)->toArray()];
         });
+    }
+
+    /** Appends photos to a variant's gallery, keeping the ones it had; repeated URLs are skipped. */
+    private function agregarImagenes(Variante $variante, array $nuevas): void
+    {
+        $actuales = $variante->imagenes()->get(['url', 'alt'])->map(fn ($i) => ['url' => $i->url, 'alt' => $i->alt])->all();
+        $tenia = count($actuales);
+        $urls = array_column($actuales, 'url');
+        foreach ($nuevas as $img) {
+            if (! in_array($img['url'], $urls, true)) {
+                $actuales[] = ['url' => $img['url'], 'alt' => $img['alt'] ?? null];
+                $urls[] = $img['url'];
+            }
+        }
+        if (count($actuales) > 12) {
+            throw ValidationException::withMessages(['imagenes_agregar' => "Una variante puede tener hasta 12 fotos y esta ya tiene {$tenia}."]);
+        }
+        $variante->guardarImagenes($actuales);
     }
 
     private function validate(string $resource, array $data, ?Model $model): void
@@ -146,6 +166,9 @@ class CatalogoManager
             throw ValidationException::withMessages(['parent_id' => 'Una categoría no puede estar dentro de sí misma ni de sus subcategorías.']);
         }
         if ($resource === 'variantes') {
+            if (array_key_exists('imagenes', $data) && array_key_exists('imagenes_agregar', $data)) {
+                throw ValidationException::withMessages(['imagenes_agregar' => 'Usa imagenes (reemplaza la galería) o imagenes_agregar (suma fotos), no las dos a la vez.']);
+            }
             $values = $data['valores'] ?? [];
             $attributes = AtributoValor::whereIn('id', $values)->pluck('id_atributo');
             if ($attributes->count() !== $attributes->unique()->count()) {
@@ -171,6 +194,9 @@ class CatalogoManager
             'imagenes' => 'sometimes|array|max:12', 'imagenes.*' => 'required|array:url,alt',
             'imagenes.*.url' => ['required', 'string', 'max:2048', 'regex:~^(?:https?://[^\s]+|/storage/[^\s]+)$~i'],
             'imagenes.*.alt' => 'nullable|string|max:180',
+            'imagenes_agregar' => 'sometimes|array|min:1|max:12', 'imagenes_agregar.*' => 'required|array:url,alt',
+            'imagenes_agregar.*.url' => ['required', 'string', 'max:2048', 'regex:~^(?:https?://[^\s]+|/storage/[^\s]+)$~i'],
+            'imagenes_agregar.*.alt' => 'nullable|string|max:180',
         ];
 
         return match ($resource) {
@@ -178,7 +204,7 @@ class CatalogoManager
                 'tags' => 'sometimes|array|max:100', 'tags.*' => 'required|integer|distinct|exists:tags,id',
                 'variantes' => 'sometimes|array|max:100', 'variantes.*' => 'required|array:sku,precio,stock,valores,imagenes',
                 'variantes_new' => 'sometimes|array|max:100', 'variantes_new.*' => 'required|array:sku,precio,stock,valores,imagenes',
-                'variantes_update' => 'sometimes|array|max:100', 'variantes_update.*' => 'required|array:id,sku,precio,stock,valores,imagenes',
+                'variantes_update' => 'sometimes|array|max:100', 'variantes_update.*' => 'required|array:id,sku,precio,stock,valores,imagenes,imagenes_agregar',
                 'variantes_update.*.id' => 'required|integer',
                 'variantes_delete' => 'sometimes|array|max:100', 'variantes_delete.*' => 'required|integer|distinct'],
             'variantes' => ['id_producto' => "$required|integer|exists:productos,id", ...$variant],

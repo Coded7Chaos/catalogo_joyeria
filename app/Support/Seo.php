@@ -129,7 +129,6 @@ class Seo
             'name' => $producto->nombre,
             'description' => $descripcion,
             'image' => $imagenes,
-            'sku' => $variantes->first()?->sku,
             'category' => $producto->categoria?->categoria,
             'brand' => ['@type' => 'Brand', 'name' => static::sitio()],
             'url' => $producto->url,
