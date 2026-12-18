@@ -6,7 +6,7 @@ import { Icono, Modal } from './Piezas';
 const campo = 'w-full rounded-lg border-joya-border px-3 py-2 text-sm focus:border-vino focus:ring-vino/25';
 
 let siguiente = 1;
-const nuevaLinea = (datos = {}) => ({ descripcion: '', precio: '', cantidad: 1, imagen: null, url: null, ...datos, clave: siguiente++ });
+const nuevaLinea = (datos = {}) => ({ descripcion: '', precio: '', cantidad: 1, imagen: null, foto: null, url: null, ...datos, clave: siguiente++ });
 
 /** The price a live buyer wrote next to the screenshot ("mio 20" → 20), to start with. */
 export function precioDe(texto) {
@@ -21,13 +21,53 @@ function errorDe(e) {
     return 'No se pudo guardar. Revisa tu conexión e intenta de nuevo.';
 }
 
-/** The customer's screenshots: a tap adds one to the order, or puts it on the product being changed. */
-function Capturas({ capturas, lineas, eligiendo, alElegir }) {
-    if (capturas === null) return <p className="py-3 text-xs text-joya-gray">Cargando las capturas del chat…</p>;
-    if (capturas.length === 0) return <p className="py-3 text-xs text-joya-gray">El cliente todavía no envió fotos en este chat. Puedes agregar productos sin captura.</p>;
+/** A tile to upload a photo from the computer or the phone: it goes into the order, not into the chat. */
+function SubirFoto({ alSubir, alFallar }) {
+    const [subiendo, setSubiendo] = useState(false);
+
+    const subir = async (e) => {
+        const archivo = e.target.files?.[0];
+        e.target.value = '';
+        if (!archivo) return;
+        setSubiendo(true);
+        try {
+            const datos = new FormData();
+            datos.append('foto', archivo);
+            const { data } = await axios.post('/admin/whatsapp/pedidos/foto', datos);
+            alSubir({ foto: data.foto, url: data.url });
+        } catch (error) {
+            alFallar(errorDe(error));
+        } finally {
+            setSubiendo(false);
+        }
+    };
+
+    return (
+        <label
+            title="Subir una foto desde tu computadora o tu celular. Se guarda en el pedido, no se le envía al cliente."
+            className={`grid h-28 w-20 shrink-0 cursor-pointer place-items-center rounded-lg border border-dashed border-vino/50 bg-rosa/10 px-1 text-center text-[11px] text-vino hover:bg-rosa/25 ${subiendo ? 'pointer-events-none opacity-60' : ''}`}
+        >
+            <span>
+                <span className="block text-xl leading-none">+</span>
+                {subiendo ? 'Subiendo…' : 'Subir foto'}
+            </span>
+            <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={subir} disabled={subiendo} />
+        </label>
+    );
+}
+
+/**
+ * The photos of the chat (the customer's and the ones the team sent) plus an upload tile: a tap adds
+ * one to the order, or puts it on the product being changed.
+ */
+function Capturas({ capturas, lineas, eligiendo, alElegir, alFallar }) {
+    const subir = <SubirFoto alSubir={alElegir} alFallar={alFallar} />;
+    if (capturas === null) return <div className="flex gap-2">{subir}<p className="self-center text-xs text-joya-gray">Cargando las fotos del chat…</p></div>;
+    if (capturas.length === 0) return <div className="flex gap-2">{subir}<p className="self-center text-xs text-joya-gray">Todavía no hay fotos en este chat. Sube una foto o agrega productos sin foto.</p></div>;
 
     return (
         <div className="flex gap-2 overflow-x-auto pb-1">
+            {subir}
             {capturas.map((c) => {
                 const usada = lineas.some((l) => l.imagen === c.id);
                 return (
@@ -35,11 +75,12 @@ function Capturas({ capturas, lineas, eligiendo, alElegir }) {
                         key={c.id}
                         type="button"
                         onClick={() => alElegir(c)}
-                        title={c.texto || 'Captura sin texto'}
+                        title={(c.de === 'equipo' ? 'Foto que enviaste' : 'Foto del cliente') + (c.texto ? `: ${c.texto}` : '')}
                         className={`relative h-28 w-20 shrink-0 overflow-hidden rounded-lg border bg-humo ${usada ? 'border-vino ring-2 ring-vino' : eligiendo ? 'border-vino/50 hover:ring-2 hover:ring-vino/50' : 'border-joya-border hover:border-vino'}`}
                     >
                         <img src={c.url} alt="" loading="lazy" className="h-full w-full object-cover" />
                         {usada && <span className="absolute right-1 top-1 grid h-5 w-5 place-items-center rounded-full bg-vino text-[11px] text-white">✓</span>}
+                        {c.de === 'equipo' && <span className="absolute left-1 top-1 rounded bg-champan px-1 py-0.5 text-[9px] font-medium text-tinta shadow">Tuya</span>}
                         {(c.texto || c.comprobante_de || c.en_pedido) && (
                             <span className="absolute inset-x-0 bottom-0 truncate bg-black/60 px-1 py-0.5 text-[10px] text-white">
                                 {c.comprobante_de ? `Comprobante #${c.comprobante_de}` : c.en_pedido ? `En pedido #${c.en_pedido}` : c.texto}
@@ -102,10 +143,16 @@ export default function EditorPedido({ abierto, alCerrar, idContacto, pedido = n
     // A QR the team already sent in the chat is used by the new order if it fits (open amount, or that amount).
     const usaQrDelChat = nuevo && qrDelChat && (qrDelChat.libre || Math.abs(qrDelChat.monto - total) < 0.005);
 
+    // A chat photo comes with its message id; an uploaded one with its path (foto).
     const elegir = (c) => {
+        const imagen = c.foto ? { imagen: null, foto: c.foto, url: c.url } : { imagen: c.id, foto: null, url: c.url };
         if (eligiendo) {
-            cambiar(eligiendo, { imagen: c.id, url: c.url });
+            cambiar(eligiendo, imagen);
             setEligiendo(null);
+            return;
+        }
+        if (c.foto) {
+            setLineas((ls) => [...ls, nuevaLinea(imagen)]);
             return;
         }
         const ya = lineas.find((l) => l.imagen === c.id);
@@ -113,7 +160,7 @@ export default function EditorPedido({ abierto, alCerrar, idContacto, pedido = n
             document.getElementById(`linea-${ya.clave}`)?.querySelector('input')?.focus();
             return;
         }
-        setLineas((ls) => [...ls, nuevaLinea({ imagen: c.id, url: c.url, precio: precioDe(c.texto) })]);
+        setLineas((ls) => [...ls, nuevaLinea({ ...imagen, precio: c.de === 'equipo' ? '' : precioDe(c.texto) })]);
     };
 
     const armarConIa = async () => {
@@ -134,14 +181,14 @@ export default function EditorPedido({ abierto, alCerrar, idContacto, pedido = n
     const guardar = async () => {
         setError('');
         if (editables) {
-            if (lineas.length === 0) return setError('Agrega al menos un producto: toca una captura del cliente o «Agregar producto sin captura».');
+            if (lineas.length === 0) return setError('Agrega al menos un producto: toca una foto del chat, sube una foto o usa «Agregar producto sin foto».');
             if (lineas.some((l) => !(parseFloat(String(l.precio).replace(',', '.')) > 0))) return setError('Cada producto necesita su precio.');
         }
         setGuardando(true);
         try {
             const { data } = await axios.post(nuevo ? `/admin/whatsapp/chats/${idContacto}/pedidos` : `/admin/whatsapp/pedidos/${pedido.id}/editar`, {
                 ...(editables && {
-                    productos: lineas.map((l) => ({ descripcion: l.descripcion.trim(), precio: String(l.precio).replace(',', '.'), cantidad: parseInt(l.cantidad, 10) || 1, imagen: l.imagen })),
+                    productos: lineas.map((l) => ({ descripcion: l.descripcion.trim(), precio: String(l.precio).replace(',', '.'), cantidad: parseInt(l.cantidad, 10) || 1, imagen: l.foto ? null : l.imagen, foto: l.foto })),
                 }),
                 nombre_entrega: nombre,
                 punto_entrega: punto,
@@ -171,7 +218,7 @@ export default function EditorPedido({ abierto, alCerrar, idContacto, pedido = n
             {editables ? (
                 <>
                     <h3 className="mb-2 text-sm font-medium text-tinta">Productos</h3>
-                    {lineas.length === 0 && <p className="mb-2 rounded-xl border border-dashed border-joya-border px-4 py-3 text-sm text-joya-gray">Toca abajo las capturas de los productos que compra el cliente.</p>}
+                    {lineas.length === 0 && <p className="mb-2 rounded-xl border border-dashed border-joya-border px-4 py-3 text-sm text-joya-gray">Toca abajo las fotos de los productos que compra el cliente, o sube una.</p>}
                     <ul className="space-y-2">
                         {lineas.map((l, i) => {
                             const url = urlDe(l);
@@ -181,13 +228,13 @@ export default function EditorPedido({ abierto, alCerrar, idContacto, pedido = n
                                         <button
                                             type="button"
                                             onClick={() => setEligiendo(eligiendo === l.clave ? null : l.clave)}
-                                            title={url ? 'Cambiar la captura' : 'Elegir una captura'}
+                                            title={url ? 'Cambiar la foto' : 'Elegir una foto'}
                                             className="block h-24 w-[68px] overflow-hidden rounded-lg border border-joya-border bg-humo"
                                         >
-                                            {url ? <img src={url} alt="" className="h-full w-full object-cover" /> : <span className="grid h-full place-items-center px-1 text-center text-[10px] text-joya-gray">{eligiendo === l.clave ? 'Elige abajo' : 'Sin captura · elegir'}</span>}
+                                            {url ? <img src={url} alt="" className="h-full w-full object-cover" /> : <span className="grid h-full place-items-center px-1 text-center text-[10px] text-joya-gray">{eligiendo === l.clave ? 'Elige abajo' : 'Sin foto · elegir'}</span>}
                                         </button>
                                         {url && (
-                                            <button type="button" onClick={() => cambiar(l.clave, { imagen: null, url: null })} className="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full bg-white text-joya-gray shadow ring-1 ring-joya-border hover:text-red-600" aria-label="Quitar la captura" title="Quitar la captura">
+                                            <button type="button" onClick={() => cambiar(l.clave, { imagen: null, foto: null, url: null })} className="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full bg-white text-joya-gray shadow ring-1 ring-joya-border hover:text-red-600" aria-label="Quitar la foto" title="Quitar la foto">
                                                 <Icono nombre="cerrar" className="h-3 w-3" grosor={2.4} />
                                             </button>
                                         )}
@@ -198,7 +245,7 @@ export default function EditorPedido({ abierto, alCerrar, idContacto, pedido = n
                                             <input value={l.descripcion} onChange={(e) => cambiar(l.clave, { descripcion: e.target.value })} maxLength={120} placeholder="Nombre, ej.: Collar Luna dorado" className={`${campo} mt-0.5`} />
                                         </label>
                                         <div className="flex items-end gap-2">
-                                            <span className="hidden flex-1 self-center text-xs text-joya-gray sm:block">{eligiendo === l.clave ? 'Toca una captura de abajo para este producto.' : url ? 'Toca la foto para cambiarla.' : ''}</span>
+                                            <span className="hidden flex-1 self-center text-xs text-joya-gray sm:block">{eligiendo === l.clave ? 'Toca una foto de abajo o sube una para este producto.' : url ? 'Toca la foto para cambiarla.' : ''}</span>
                                             <label className="min-w-0 flex-1 text-[11px] text-joya-gray sm:w-24 sm:flex-none">
                                                 Precio (Bs)
                                                 <input value={l.precio} onChange={(e) => cambiar(l.clave, { precio: e.target.value })} inputMode="decimal" placeholder="0" className={`${campo} mt-0.5`} />
@@ -218,7 +265,7 @@ export default function EditorPedido({ abierto, alCerrar, idContacto, pedido = n
                     </ul>
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                         <button type="button" onClick={() => setLineas((ls) => [...ls, nuevaLinea()])} className="text-sm text-vino underline-offset-4 hover:underline">
-                            + Agregar producto sin captura
+                            + Agregar producto sin foto
                         </button>
                         <span className="text-sm text-tinta">
                             Total <strong className="text-base">{dinero(total)}</strong>
@@ -227,8 +274,8 @@ export default function EditorPedido({ abierto, alCerrar, idContacto, pedido = n
                     </div>
 
                     <div className="mt-4 rounded-xl border border-joya-border p-3">
-                        <div className="mb-2 text-xs text-joya-gray">{eligiendo ? 'Elige la captura para ese producto:' : 'Capturas del cliente en este chat (toca una para agregarla al pedido):'}</div>
-                        <Capturas capturas={capturas} lineas={lineas} eligiendo={eligiendo} alElegir={elegir} />
+                        <div className="mb-2 text-xs text-joya-gray">{eligiendo ? 'Elige o sube la foto para ese producto:' : 'Fotos del chat, del cliente y las que enviaste tú (toca una para agregarla al pedido), o sube una nueva:'}</div>
+                        <Capturas capturas={capturas} lineas={lineas} eligiendo={eligiendo} alElegir={elegir} alFallar={setError} />
                     </div>
                 </>
             ) : (
