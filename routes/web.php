@@ -136,6 +136,7 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::post('/pedidos/{id}/parcial', 'pedidoParcial')->name('pedidos.parcial');
         Route::post('/pedidos/{id}/pedir-resto', 'pedidoSaldo')->name('pedidos.pedir-resto');
         Route::post('/pedidos/{id}/nota', 'pedidoNota')->name('pedidos.nota');
+        Route::post('/pedidos/foto', 'fotoDePedido')->name('pedidos.foto');
         Route::post('/pedidos/{id}/editar', 'pedidoEditar')->name('pedidos.editar');
         Route::post('/pedidos/{id}/cancelar', 'pedidoCancelar')->name('pedidos.cancelar');
         Route::post('/pedidos/{id}/entregado', 'pedidoEntregado')->name('pedidos.entregado');

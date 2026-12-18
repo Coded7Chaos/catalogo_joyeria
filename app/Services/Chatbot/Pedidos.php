@@ -9,6 +9,7 @@ use App\Models\WhatsappContacto;
 use App\Models\WhatsappMensaje;
 use App\Services\Avisos\Avisos;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use InvalidArgumentException;
 
 /**
@@ -370,19 +371,36 @@ class Pedidos
             'descripcion' => mb_substr($descripcion, 0, 120),
             'cantidad' => $cantidad,
             'precio' => $precio,
-            'imagen' => isset($item['imagen']) && $item['imagen'] ? $this->imagenDelCliente($contacto, (int) $item['imagen']) : null,
+            'imagen' => match (true) {
+                filled($item['foto'] ?? null) => self::fotoSubida((string) $item['foto']),
+                ! empty($item['imagen']) => $this->imagenDelChat($contacto, (int) $item['imagen']),
+                default => null,
+            },
         ];
     }
 
-    /** Path of an image the customer sent in this chat, by message id. */
-    private function imagenDelCliente(WhatsappContacto $contacto, int $idMensaje): string
+    /** Folder of the public disk for the product photos the team uploads to an order. */
+    public const CARPETA_FOTOS = 'pedidos';
+
+    /** A photo the team uploaded for an order (see fotoDePedido); only paths in that folder are accepted. */
+    public static function fotoSubida(string $ruta): string
     {
-        $ruta = $contacto->mensajes()->whereKey($idMensaje)->where('direccion', 'entrante')->where('tipo', 'imagen')->value('url_media');
-        if (blank($ruta)) {
-            throw new InvalidArgumentException("No hay una imagen {$idMensaje} del cliente en este chat.");
+        if (! preg_match('#^'.self::CARPETA_FOTOS.'/[A-Za-z0-9]{40}\.(webp|jpe?g|png)$#', $ruta) || ! Storage::disk('public')->exists($ruta)) {
+            throw new InvalidArgumentException('No se encontró la foto subida. Súbela de nuevo.');
         }
 
         return $ruta;
+    }
+
+    /** Path of an image sent in this chat, by message id: by the customer or by the team (not a payment QR). */
+    private function imagenDelChat(WhatsappContacto $contacto, int $idMensaje): string
+    {
+        $mensaje = $contacto->mensajes()->whereKey($idMensaje)->whereIn('direccion', ['entrante', 'saliente'])->where('tipo', 'imagen')->first();
+        if (! $mensaje || blank($mensaje->url_media) || ($mensaje->direccion === 'saliente' && self::qrDelMensaje($mensaje))) {
+            throw new InvalidArgumentException("No hay una imagen {$idMensaje} de un producto en este chat.");
+        }
+
+        return $mensaje->url_media;
     }
 
     /** A free QR for the exact amount owed; if there is none, an open-amount QR (amount 0). */

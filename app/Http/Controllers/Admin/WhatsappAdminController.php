@@ -19,6 +19,7 @@ use App\Services\Chatbot\Mensajeria;
 use App\Services\Chatbot\ModeloLocal;
 use App\Services\Chatbot\Pedidos;
 use App\Services\Chatbot\WhatsappCliente;
+use App\Support\ImagenOptimizada;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -604,13 +605,18 @@ class WhatsappAdminController extends Controller
             }
         }
 
-        $capturas = $contacto->mensajes()->where('direccion', 'entrante')->where('tipo', 'imagen')->whereNotNull('url_media')
-            ->latest('id')->limit(40)->get()
+        // The customer's photos and the ones the team sent (not the payment QRs), newest first.
+        $qrs = QrCobro::all();
+        $capturas = $contacto->mensajes()->whereIn('direccion', ['entrante', 'saliente'])->where('tipo', 'imagen')->whereNotNull('url_media')
+            ->where('estado', '!=', 'fallido')->latest('id')->limit(60)->get()
+            ->reject(fn (WhatsappMensaje $m) => $m->direccion === 'saliente' && Pedidos::qrDelMensaje($m, $qrs))
+            ->take(40)->values()
             ->map(fn (WhatsappMensaje $m) => [
                 'id' => $m->id,
                 'url' => $m->url_publica,
                 'texto' => $m->texto,
                 'fecha' => $m->created_at?->toIso8601String(),
+                'de' => $m->direccion === 'entrante' ? 'cliente' : 'equipo',
                 'en_pedido' => $enPedido[$m->url_media] ?? null,
                 'comprobante_de' => $comprobantes[$m->url_media] ?? null,
             ]);
@@ -684,6 +690,26 @@ class WhatsappAdminController extends Controller
         return response()->json(['productos' => $productos]);
     }
 
+    /** A product photo the team uploads for an order, made light; the order form then sends its path. */
+    public function fotoDePedido(Request $request)
+    {
+        $request->validate(['foto' => 'required|image|mimes:jpg,jpeg,png,webp|max:15360'], [
+            'foto.required' => 'Elige una foto.',
+            'foto.image' => 'El archivo tiene que ser una foto (JPG, PNG o WebP).',
+            'foto.mimes' => 'El archivo tiene que ser una foto (JPG, PNG o WebP).',
+            'foto.max' => 'La foto pesa más de 15 MB.',
+        ]);
+        $archivo = $request->file('foto');
+        $webp = ImagenOptimizada::webp($archivo->getRealPath());
+        $extension = $webp ? 'webp' : (in_array($archivo->extension(), ['jpg', 'jpeg', 'png', 'webp'], true) ? $archivo->extension() : 'jpg');
+        $ruta = Pedidos::CARPETA_FOTOS.'/'.Str::random(40).'.'.$extension;
+        if (! Storage::disk('public')->put($ruta, $webp ?? file_get_contents($archivo->getRealPath()))) {
+            return response()->json(['error' => 'No se pudo guardar la foto. Intenta de nuevo.'], 500);
+        }
+
+        return response()->json(['foto' => $ruta, 'url' => Storage::disk('public')->url($ruta)]);
+    }
+
     /** A new order made by hand from the chat, and optionally its payment QR sent right away. */
     public function pedidoCrear(Request $request, int $id)
     {
@@ -750,6 +776,7 @@ class WhatsappAdminController extends Controller
             'productos.*.precio' => 'required|numeric|min:0.01|max:100000',
             'productos.*.cantidad' => "required|integer|min:1|max:{$maximo}",
             'productos.*.imagen' => 'nullable|integer',
+            'productos.*.foto' => 'nullable|string|max:255',
             'nombre_entrega' => 'nullable|string|max:150',
             'punto_entrega' => 'nullable|string|max:255',
             'enviar_qr' => 'nullable|boolean',
@@ -771,6 +798,7 @@ class WhatsappAdminController extends Controller
             'precio' => $p['precio'],
             'cantidad' => (int) $p['cantidad'],
             'imagen' => $p['imagen'] ?? null,
+            'foto' => $p['foto'] ?? null,
         ])->all();
     }
 
@@ -800,7 +828,7 @@ class WhatsappAdminController extends Controller
         $items = collect($v->items_live ?? []);
         $rutas = $items->pluck('imagen')->filter()->unique()->values();
         $mensajes = $rutas->isEmpty() || ! $v->id_contacto_whatsapp ? collect()
-            : WhatsappMensaje::where('id_contacto', $v->id_contacto_whatsapp)->where('direccion', 'entrante')->whereIn('url_media', $rutas)->pluck('id', 'url_media');
+            : WhatsappMensaje::where('id_contacto', $v->id_contacto_whatsapp)->whereIn('direccion', ['entrante', 'saliente'])->whereIn('url_media', $rutas)->pluck('id', 'url_media');
 
         return [
             'id' => $v->id,
@@ -819,6 +847,8 @@ class WhatsappAdminController extends Controller
                 'cantidad' => (int) ($i['cantidad'] ?? 1),
                 'precio' => (float) ($i['precio'] ?? 0),
                 'imagen' => $mensajes[$i['imagen'] ?? ''] ?? null,
+                // A photo uploaded to the order (not from the chat) keeps its path.
+                'foto' => str_starts_with((string) ($i['imagen'] ?? ''), Pedidos::CARPETA_FOTOS.'/') ? $i['imagen'] : null,
                 'url' => filled($i['imagen'] ?? null) ? Storage::disk('public')->url($i['imagen']) : null,
             ])->values()->all(),
         ];

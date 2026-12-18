@@ -1266,6 +1266,51 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertNull($contacto->fresh()->entrega_pendiente);
     }
 
+    // ── Fotos del equipo en los pedidos ─────────────────────────────────
+
+    public function test_an_order_can_use_photos_the_team_sent_or_uploads(): void
+    {
+        $admin = $this->admin();
+        $contacto = WhatsappContacto::create(['wa_id' => '59170000001', 'ultimo_entrante_at' => now()]);
+        $libre = QrCobro::create(['monto' => 0, 'url_imagen' => 'qr/libre.png', 'reutilizable' => true]);
+        $mia = $contacto->mensajes()->create(['direccion' => 'saliente', 'autor' => 'humano', 'tipo' => 'imagen', 'url_media' => 'whatsapp/2026/12/aretes.jpg', 'estado' => 'enviado']);
+        $qr = $contacto->mensajes()->create(['direccion' => 'saliente', 'autor' => 'humano', 'tipo' => 'imagen', 'url_media' => 'qr/libre.png', 'estado' => 'enviado', 'datos' => ['qr' => $libre->id]]);
+        $cliente = $this->captura($contacto, 'mio 35');
+
+        // The chat's photos: the customer's and the team's, never the payment QR.
+        $capturas = collect($this->actingAs($admin)->getJson("/admin/whatsapp/chats/{$contacto->id}/capturas")->json('capturas'));
+        $this->assertEqualsCanonicalizing([$mia->id, $cliente->id], $capturas->pluck('id')->all());
+        $this->assertSame('equipo', $capturas->firstWhere('id', $mia->id)['de']);
+        $this->assertSame('cliente', $capturas->firstWhere('id', $cliente->id)['de']);
+
+        // A photo uploaded from the computer: made light and kept for the order, not sent to the chat.
+        $subida = $this->actingAs($admin)->post('/admin/whatsapp/pedidos/foto', ['foto' => UploadedFile::fake()->createWithContent('anillo.png', $this->png(2400, 2400))])
+            ->assertOk()->json();
+        $this->assertMatchesRegularExpression('#^pedidos/[A-Za-z0-9]{40}\.webp$#', $subida['foto']);
+        Storage::disk('public')->assertExists($subida['foto']);
+        $this->assertSame([], $this->enviosWhatsapp());
+
+        $this->actingAs($admin)->postJson("/admin/whatsapp/chats/{$contacto->id}/pedidos", ['productos' => [
+            ['descripcion' => 'Aretes', 'precio' => 30, 'cantidad' => 1, 'imagen' => $mia->id],
+            ['descripcion' => 'Anillo', 'precio' => 25, 'cantidad' => 1, 'foto' => $subida['foto']],
+            ['descripcion' => 'Collar', 'precio' => 35, 'cantidad' => 1, 'imagen' => $cliente->id],
+        ]])->assertOk();
+
+        $venta = Venta::firstOrFail();
+        $this->assertSame(['whatsapp/2026/12/aretes.jpg', $subida['foto'], 'whatsapp/2026/12/collar.jpg'], array_column($venta->items_live, 'imagen'));
+
+        // Editing it brings each photo back as it was chosen.
+        $edicion = $this->actingAs($admin)->get('/admin/whatsapp/pedidos')->viewData('page')['props']['pedidos']['data'][0]['edicion']['productos'];
+        $this->assertSame([$mia->id, null, $cliente->id], array_column($edicion, 'imagen'));
+        $this->assertSame([null, $subida['foto'], null], array_column($edicion, 'foto'));
+
+        // The QR is not a product photo, and only uploaded photos of this folder are accepted.
+        $this->actingAs($admin)->postJson("/admin/whatsapp/chats/{$contacto->id}/pedidos", ['productos' => [['precio' => 10, 'cantidad' => 1, 'imagen' => $qr->id]]])->assertStatus(422);
+        $this->actingAs($admin)->postJson("/admin/whatsapp/chats/{$contacto->id}/pedidos", ['productos' => [['precio' => 10, 'cantidad' => 1, 'foto' => '../.env']]])
+            ->assertStatus(422)->assertJsonPath('error', 'No se encontró la foto subida. Súbela de nuevo.');
+        $this->actingAs($admin)->post('/admin/whatsapp/pedidos/foto', ['foto' => UploadedFile::fake()->create('nota.pdf', 10, 'application/pdf')], ['Accept' => 'application/json'])->assertStatus(422);
+    }
+
     // ── Precio mínimo y avisos al equipo (app instalable) ───────────────
 
     public function test_a_price_below_the_minimum_goes_to_a_person_unless_the_team_wrote_it(): void
@@ -1952,7 +1997,7 @@ class ChatbotWhatsappTest extends TestCase
         $this->actingAs($admin)->postJson($url, ['productos' => []])->assertJsonValidationErrors('productos');
         $this->actingAs($admin)->postJson($url, ['productos' => [['cantidad' => 1]]])->assertJsonValidationErrors('productos.0.precio');
         $this->actingAs($admin)->postJson($url, ['productos' => [['precio' => 20, 'cantidad' => 1, 'imagen' => $ajena->id]]])
-            ->assertStatus(422)->assertJsonPath('error', "No hay una imagen {$ajena->id} del cliente en este chat.");
+            ->assertStatus(422)->assertJsonPath('error', "No hay una imagen {$ajena->id} de un producto en este chat.");
 
         $respuesta = $this->actingAs($admin)->postJson($url, [
             'productos' => [
