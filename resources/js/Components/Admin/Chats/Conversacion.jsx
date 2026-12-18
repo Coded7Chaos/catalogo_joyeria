@@ -7,6 +7,7 @@ import Compositor from './Compositor';
 import EditorPedido, { precioDe } from './EditorPedido';
 import { urlChats } from './ListaChats';
 import { Avatar, Icono, MenuAcciones, Modal } from './Piezas';
+import { borradores } from './borradores';
 import { dia, mismoDia, useMedia } from './utilidades';
 
 const CADA = 3000; // ms between checks for new messages
@@ -162,7 +163,7 @@ function MensajeParaBot({ contacto, abierto, alCerrar, alEnviar }) {
 
 export default function Conversacion({ inicial, ancla, filtro, vista, acciones, className = '' }) {
     const [datos, setDatos] = useState(inicial);
-    const [respondiendo, setRespondiendo] = useState(null);
+    const [respondiendo, setRespondiendo] = useState(() => borradores.respondiendo(inicial.contacto.id));
     const [resaltado, setResaltado] = useState(null);
     const [cargando, setCargando] = useState(false);
     const [nuevosAbajo, setNuevosAbajo] = useState(0);
@@ -184,6 +185,8 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
 
     const { contacto, mensajes, pedidos } = datos;
     const nombre = contacto.nombre_visible;
+
+    useEffect(() => borradores.guardarRespondiendo(contacto.id, respondiendo), [contacto.id, respondiendo]);
 
     // Page reloads (approving, taking control...) bring fresh data: keep the older messages already loaded.
     useEffect(() => {
@@ -453,7 +456,7 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
                             }
                             opciones={[
                                 { texto: 'Editar pedido', icono: 'nota', alHacer: () => setEditor({ pedido: p.edicion }), oculto: p.estado === 'cancelado' || !p.edicion },
-                                { texto: 'Ver en Pedidos', icono: 'bolsa', alHacer: () => router.visit(`/admin/whatsapp/pedidos?q=${p.id}`) },
+                                { texto: 'Ver en Pedidos', icono: 'bolsa', alHacer: () => router.visit(`/admin/whatsapp/pedidos?pedido=${p.id}`) },
                             ]}
                         />
                     );

@@ -1,6 +1,7 @@
 import { Popover, PopoverButton, PopoverPanel } from '@headlessui/react';
 import axios from 'axios';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { borradores } from './borradores';
 import Camara from './Camara';
 import { grabar, puedeGrabar } from './grabadora';
 import { Icono, MenuAcciones } from './Piezas';
@@ -46,8 +47,9 @@ function Adjunto({ a, quitar }) {
  * voice notes, a location, and replies quoting a message.
  */
 const Compositor = forwardRef(function Compositor({ contacto, contactoNombre, respondiendo, alCancelarRespuesta, alEnviado }, ref) {
-    const [texto, setTexto] = useState('');
-    const [adjuntos, setAdjuntos] = useState([]);
+    // What was being written in this chat stays when going to another page and back.
+    const [texto, setTexto] = useState(() => borradores.texto(contacto.id));
+    const [adjuntos, setAdjuntos] = useState(() => borradores.adjuntos(contacto.id));
     const [enviando, setEnviando] = useState(false);
     const [progreso, setProgreso] = useState(null);
     const [error, setError] = useState('');
@@ -85,6 +87,9 @@ const Compositor = forwardRef(function Compositor({ contacto, contactoNombre, re
             if (a?.url) URL.revokeObjectURL(a.url);
             return lista.filter((x) => x.id !== id);
         });
+
+    useEffect(() => borradores.guardarTexto(contacto.id, texto), [contacto.id, texto]);
+    useEffect(() => borradores.guardarAdjuntos(contacto.id, adjuntos), [contacto.id, adjuntos]);
 
     // The text box grows with the text, up to a limit.
     useEffect(() => {

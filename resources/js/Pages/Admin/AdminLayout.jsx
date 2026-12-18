@@ -1,4 +1,5 @@
 import { Head, Link, usePage } from '@inertiajs/react';
+import { vistaRecordada } from '@/Components/Admin/ultimaVista';
 import Marca from '@/Components/Marca';
 import AvisosApp from '@/Components/Admin/AvisosApp';
 import { useState } from 'react';
@@ -39,7 +40,7 @@ export default function AdminLayout({ children, title = 'Admin', active = '' }) 
                             {navItems.map((item) => (
                                 <Link
                                     key={item.key}
-                                    href={item.href}
+                                    href={item.key === 'whatsapp' ? vistaRecordada('chats', item.href) : item.href}
                                     className={`rounded-full px-3.5 py-1.5 text-[12px] uppercase tracking-[0.12em] transition-colors ${
                                         active === item.key ? 'bg-white text-vino' : 'text-white/70 hover:bg-white/10 hover:text-white'
                                     }`}
@@ -67,7 +68,7 @@ export default function AdminLayout({ children, title = 'Admin', active = '' }) 
                         {navItems.map((item) => (
                             <Link
                                 key={item.key}
-                                href={item.href}
+                                href={item.key === 'whatsapp' ? vistaRecordada('chats', item.href) : item.href}
                                 className={`block rounded-full px-4 py-2 text-sm transition-colors ${
                                     active === item.key ? 'bg-white text-vino' : 'text-white/70 hover:bg-white/10 hover:text-white'
                                 }`}

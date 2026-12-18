@@ -1,6 +1,7 @@
 import { Link, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import AdminLayout from '@/Pages/Admin/AdminLayout';
+import { recordarVista, vistaRecordada } from './ultimaVista';
 
 export const input = 'w-full border border-joya-border rounded-lg px-4 py-2.5 text-sm focus:border-vino focus:ring-1 focus:ring-vino/25';
 export const boton = 'rounded-full bg-vino px-6 py-2.5 text-sm font-medium text-white hover:bg-vino-deep disabled:opacity-50';
@@ -75,7 +76,13 @@ export function Ventana({ desde, compacto = false, soloSiQuedaPoco = false }) {
  * `soloContenidoEnMovil` hides the title and tabs on phones, for an open chat.
  */
 export default function WhatsappLayout({ activa, titulo, descripcion, children, ancho = 'max-w-7xl', pantallaCompleta = false, soloContenidoEnMovil = false }) {
-    const { flash, errors } = usePage().props;
+    const { props, url } = usePage();
+    const { flash, errors } = props;
+
+    // Coming back to this page from another one opens it as it was.
+    useEffect(() => {
+        if (activa) recordarVista(activa, url);
+    }, [activa, url]);
     const errores = Object.values(errors ?? {});
 
     const encabezado = (
@@ -88,7 +95,7 @@ export default function WhatsappLayout({ activa, titulo, descripcion, children, 
                 {pestanas.map((p) => (
                     <Link
                         key={p.key}
-                        href={p.href}
+                        href={activa === p.key ? p.href : vistaRecordada(p.key, p.href)}
                         className={`shrink-0 rounded-full px-4 py-1.5 text-[13px] transition-colors ${activa === p.key ? 'bg-vino text-white' : 'text-joya-gray hover:text-vino'}`}
                     >
                         {p.label}

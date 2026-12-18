@@ -12,10 +12,11 @@ const pestanas = [
 
 const mantener = { preserveScroll: true };
 
-function urlPedidos({ estado, q }) {
+function urlPedidos({ estado, q, pedido }) {
     const params = new URLSearchParams();
+    if (pedido) params.set('pedido', pedido);
     if (q) params.set('q', q);
-    else if (estado && estado !== 'por_cobrar') params.set('estado', estado);
+    if (!q && !pedido && estado && estado !== 'por_cobrar') params.set('estado', estado);
     const texto = params.toString();
     return `/admin/whatsapp/pedidos${texto ? `?${texto}` : ''}`;
 }
@@ -403,8 +404,33 @@ function Pedido({ p, alAviso }) {
     );
 }
 
-function Buscador({ filtro, estado }) {
+const lupa = (
+    <svg className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-joya-gray" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="m21 21-5.2-5.2M10.5 18a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15Z" />
+    </svg>
+);
+
+const cajaBusqueda = 'w-full rounded-full border border-joya-border bg-white py-2.5 pl-9 pr-9 text-sm placeholder:text-joya-gray focus:border-vino focus:ring-2 focus:ring-vino/25 [&::-webkit-search-cancel-button]:hidden';
+
+function CajaBusqueda({ etiqueta, valor, alCambiar, className, ...resto }) {
+    return (
+        <label className={`relative block w-full ${className}`}>
+            <span className="sr-only">{etiqueta}</span>
+            {lupa}
+            <input type="search" enterKeyHint="search" value={valor} onChange={(e) => alCambiar(e.target.value)} className={cajaBusqueda} {...resto} />
+            {valor && (
+                <button type="button" onClick={() => alCambiar('')} className="absolute right-3 top-1/2 -translate-y-1/2 text-joya-gray hover:text-vino" aria-label={`Borrar ${etiqueta.toLowerCase()}`}>
+                    ✕
+                </button>
+            )}
+        </label>
+    );
+}
+
+/** Two searches: the exact order number, and the name (WhatsApp, contact or delivery name). */
+function Buscador({ filtro, numero, estado }) {
     const [q, setQ] = useState(filtro ?? '');
+    const [pedido, setPedido] = useState(numero ?? '');
     const primera = useRef(true);
 
     useEffect(() => {
@@ -412,30 +438,22 @@ function Buscador({ filtro, estado }) {
             primera.current = false;
             return;
         }
-        const t = setTimeout(() => router.get(urlPedidos({ estado, q: q.trim() }), {}, { preserveState: true, replace: true }), 350);
+        const t = setTimeout(() => router.get(urlPedidos({ estado, q: q.trim(), pedido }), {}, { preserveState: true, replace: true }), 350);
         return () => clearTimeout(t);
-    }, [q]);
+    }, [q, pedido]);
 
     return (
-        <label className="relative block w-full sm:max-w-sm">
-            <span className="sr-only">Buscar pedidos</span>
-            <svg className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-joya-gray" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="m21 21-5.2-5.2M10.5 18a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15Z" />
-            </svg>
-            <input
-                type="search"
-                enterKeyHint="search"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                placeholder="Buscar por nº de pedido, nombre o número"
-                className="w-full rounded-full border border-joya-border bg-white py-2.5 pl-9 pr-9 text-sm placeholder:text-joya-gray focus:border-vino focus:ring-2 focus:ring-vino/25 [&::-webkit-search-cancel-button]:hidden"
+        <div className="flex w-full gap-2 sm:max-w-lg">
+            <CajaBusqueda
+                etiqueta="Número de pedido"
+                valor={pedido}
+                alCambiar={(v) => setPedido(v.replace(/\D/g, ''))}
+                inputMode="numeric"
+                placeholder="Nº de pedido"
+                className="max-w-[9.5rem] shrink-0"
             />
-            {q && (
-                <button type="button" onClick={() => setQ('')} className="absolute right-3 top-1/2 -translate-y-1/2 text-joya-gray hover:text-vino" aria-label="Borrar búsqueda">
-                    ✕
-                </button>
-            )}
-        </label>
+            <CajaBusqueda etiqueta="Nombre" valor={q} alCambiar={setQ} placeholder="Buscar por nombre" className="min-w-0 flex-1" />
+        </div>
     );
 }
 
@@ -455,15 +473,16 @@ function LecturaComprobante({ lectura }) {
     );
 }
 
-export default function Pedidos({ pedidos, estado, filtro, conteos }) {
-    const buscando = Boolean(filtro);
+export default function Pedidos({ pedidos, estado, filtro, numero, conteos }) {
+    const buscando = Boolean(filtro || numero);
+    const busqueda = [numero && `el nº #${numero}`, filtro && `«${filtro}»`].filter(Boolean).join(' y ');
     const [aviso, setAviso] = useState('');
-    const pdf = `/admin/whatsapp/pedidos/etiquetas?${new URLSearchParams(buscando ? { q: filtro } : { estado })}`;
+    const pdf = `/admin/whatsapp/pedidos/etiquetas?${new URLSearchParams(buscando ? Object.fromEntries(Object.entries({ pedido: numero, q: filtro }).filter(([, v]) => v)) : { estado })}`;
 
     return (
         <WhatsappLayout activa="pedidos" titulo="Pedidos por WhatsApp" descripcion="Revisa el comprobante y en la app del banco que el pago llegó; luego marca el pedido como pagado o con pago parcial. Marcarlo pagado le avisa al cliente.">
             <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <Buscador filtro={filtro} estado={estado} />
+                <Buscador filtro={filtro} numero={numero} estado={estado} />
                 {pedidos.total > 0 && (
                     <a href={pdf} className={`${botonSuave} inline-flex items-center justify-center gap-2`}>
                         <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -490,7 +509,7 @@ export default function Pedidos({ pedidos, estado, filtro, conteos }) {
 
             {buscando ? (
                 <p className="mb-4 text-sm text-joya-gray">
-                    {pedidos.total} {pedidos.total === 1 ? 'pedido' : 'pedidos'} con «{filtro}», en todas las pestañas.
+                    {pedidos.total} {pedidos.total === 1 ? 'pedido' : 'pedidos'} con {busqueda}, en todas las pestañas.
                 </p>
             ) : (
                 estado === 'por_cobrar' &&

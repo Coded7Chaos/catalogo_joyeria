@@ -449,16 +449,17 @@ class WhatsappAdminController extends Controller
 
     public function pedidos(Request $request)
     {
-        [$estado, $q] = $this->filtroPedidos($request);
+        [$estado, $q, $numero] = $this->filtroPedidos($request);
 
         return Inertia::render('Admin/Whatsapp/Pedidos', [
-            'pedidos' => $this->consultaPedidos($estado, $q)
+            'pedidos' => $this->consultaPedidos($estado, $q, $numero)
                 ->with(['detallesVentas.variante.producto', 'qr', 'contactoWhatsapp', 'verificador:id,nombre'])
                 ->latest('id')
                 ->paginate(20)->withQueryString()
                 ->through(fn (Venta $v) => $this->fichaPedido($v)),
             'estado' => $estado,
             'filtro' => $q,
+            'numero' => $numero,
             'conteos' => $this->conteosPedidos(),
         ]);
     }
@@ -466,8 +467,8 @@ class WhatsappAdminController extends Controller
     /** Printable labels (US Letter, 10 per page) of the orders in the tab or search being viewed. */
     public function pedidoEtiquetas(Request $request, EtiquetasPdf $etiquetasPdf)
     {
-        [$estado, $q] = $this->filtroPedidos($request);
-        $pedidos = $this->consultaPedidos($estado, $q)
+        [$estado, $q, $numero] = $this->filtroPedidos($request);
+        $pedidos = $this->consultaPedidos($estado, $q, $numero)
             ->with('contactoWhatsapp')
             ->orderByRaw("CASE WHEN punto_entrega IS NULL OR punto_entrega = '' THEN 1 ELSE 0 END")
             ->orderBy('punto_entrega')->orderBy('id')
@@ -482,7 +483,12 @@ class WhatsappAdminController extends Controller
 
         return $etiquetasPdf->crear(
             $pedidos->map(fn (Venta $v) => $this->etiqueta($v)),
-            $q !== '' ? "Búsqueda «{$q}»" : $titulos[$estado],
+            match (true) {
+                $numero !== '' && $q !== '' => "Pedido #{$numero} · «{$q}»",
+                $numero !== '' => "Pedido #{$numero}",
+                $q !== '' => "Búsqueda «{$q}»",
+                default => $titulos[$estado],
+            },
             config('app.name'),
             now(config('chatbot.zona_horaria'))->locale('es')->isoFormat('D [de] MMMM YYYY, HH:mm'),
         )->download($nombre);
@@ -871,7 +877,7 @@ class WhatsappAdminController extends Controller
         };
     }
 
-    /** @return array{0: string, 1: string} the tab and the search text */
+    /** @return array{0: string, 1: string, 2: string} the tab, the name searched and the order number searched (digits only) */
     private function filtroPedidos(Request $request): array
     {
         $estado = $request->string('estado', 'por_cobrar')->toString();
@@ -880,32 +886,28 @@ class WhatsappAdminController extends Controller
             $estado = 'por_cobrar';
         }
 
-        return [$estado, trim($request->string('q')->toString())];
+        return [$estado, trim($request->string('q')->toString()), preg_replace('/\D/', '', $request->string('pedido')->toString())];
     }
 
-    /** WhatsApp orders of a tab; a search looks in every tab, by order number, name, number or pickup point. */
-    private function consultaPedidos(string $estado, string $q)
+    /**
+     * WhatsApp orders of a tab. A search looks in every tab: the order number finds that exact order,
+     * and the name looks only at names (WhatsApp profile, contact and the name given for the delivery).
+     */
+    private function consultaPedidos(string $estado, string $q, string $numero = '')
     {
         $consulta = Venta::query()->where('origen', 'whatsapp');
 
-        if ($q !== '') {
-            $texto = ltrim($q, '#');
-            $digitos = preg_replace('/\D/', '', $texto);
+        if ($numero !== '' || $q !== '') {
+            if ($numero !== '') {
+                $consulta->whereKey((int) $numero);
+            }
+            if ($q !== '') {
+                $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $q).'%';
+                $consulta->where(fn ($w) => $w->where('nombre_entrega', 'like', $like)
+                    ->orWhereHas('contactoWhatsapp', fn ($c) => $c->where('nombre', 'like', $like)->orWhere('nombre_perfil', 'like', $like)));
+            }
 
-            return $consulta->where(function ($w) use ($texto, $digitos) {
-                if ($digitos !== '' && $digitos === preg_replace('/\s/', '', $texto)) {
-                    $w->orWhere('id', (int) $digitos);
-                    if (strlen($digitos) >= 3) {
-                        $w->orWhereHas('contactoWhatsapp', fn ($c) => $c->where('wa_id', 'like', "%{$digitos}%"));
-                    }
-                }
-                $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $texto).'%';
-                $w->orWhere('nombre_entrega', 'like', $like)
-                    ->orWhere('punto_entrega', 'like', $like)
-                    ->orWhere('nota_interna', 'like', $like)
-                    ->orWhere('observaciones', 'like', $like)
-                    ->orWhereHas('contactoWhatsapp', fn ($c) => $c->where('nombre', 'like', $like)->orWhere('nombre_perfil', 'like', $like));
-            });
+            return $consulta;
         }
 
         return match ($estado) {

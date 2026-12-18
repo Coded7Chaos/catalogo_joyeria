@@ -959,14 +959,23 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertSame([$cancelado->id], $ids('/admin/whatsapp/pedidos?estado=cancelados'));
         $this->assertSame([$pagado->id], $ids('/admin/whatsapp/pedidos?estado=pagado')); // old links
 
-        // Search looks in every tab: order number, name, phone number.
-        $this->assertSame([$entregado->id], $ids("/admin/whatsapp/pedidos?q=%23{$entregado->id}"));
-        $this->assertSame([$porCobrar->id], $ids('/admin/whatsapp/pedidos?q=valeria'));
-        $this->assertCount(4, $ids('/admin/whatsapp/pedidos?q=70000001'));
+        // Two searches, both in every tab: the exact order number, and the name only.
+        $this->assertSame([$entregado->id], $ids("/admin/whatsapp/pedidos?pedido={$entregado->id}"));
+        $this->assertSame([$entregado->id], $ids("/admin/whatsapp/pedidos?pedido=%23{$entregado->id}"));
+        $this->assertSame([], $ids('/admin/whatsapp/pedidos?pedido=999999'));
+        $this->assertSame([$porCobrar->id], $ids('/admin/whatsapp/pedidos?q=valeria')); // name given for the delivery
+        $porCobrar->contactoWhatsapp->update(['nombre_perfil' => 'Ana Mamani', 'nombre' => 'Anita del live']);
+        $this->assertCount(4, $ids('/admin/whatsapp/pedidos?q=mamani')); // WhatsApp name
+        $this->assertCount(4, $ids('/admin/whatsapp/pedidos?q=anita')); // contact name
+        $this->assertSame([], $ids('/admin/whatsapp/pedidos?q=70000001')); // not the phone number
+        $this->assertSame([], $ids("/admin/whatsapp/pedidos?q={$entregado->id}")); // nor the order number
+        $this->assertSame([], $ids('/admin/whatsapp/pedidos?q=San+Pedro')); // nor the pickup point
+        $this->assertSame([$porCobrar->id], $ids("/admin/whatsapp/pedidos?pedido={$porCobrar->id}&q=valeria"));
+        $this->assertSame([], $ids("/admin/whatsapp/pedidos?pedido={$pagado->id}&q=valeria"));
 
         $this->actingAs($admin)->post("/admin/whatsapp/pedidos/{$pagado->id}/nota", ['nota' => 'Recoge su hermana'])->assertSessionHasNoErrors();
         $this->assertSame('Recoge su hermana', $pagado->fresh()->nota_interna);
-        $this->assertSame([$pagado->id], $ids('/admin/whatsapp/pedidos?q=hermana'));
+        $this->assertSame([], $ids('/admin/whatsapp/pedidos?q=hermana')); // notes are not names
         $this->actingAs($admin)->post("/admin/whatsapp/pedidos/{$pagado->id}/nota", ['nota' => ''])->assertSessionHasNoErrors();
         $this->assertNull($pagado->fresh()->nota_interna);
 
@@ -1449,7 +1458,7 @@ class ChatbotWhatsappTest extends TestCase
         $aviso = json_decode($this->descifrar($this->enviosPush()->sole()->body(), $telefono), true);
         $this->assertSame("Comprobante del pedido #{$venta->id}", $aviso['titulo']);
         $this->assertSame('Ana envió el comprobante de Bs 30.00. Revisa el pago.', $aviso['texto']);
-        $this->assertSame('/admin/whatsapp/pedidos?q=%23'.$venta->id, $aviso['url']);
+        $this->assertSame('/admin/whatsapp/pedidos?pedido='.$venta->id, $aviso['url']);
     }
 
     public function test_each_phone_turns_its_notifications_on_tests_them_and_turns_them_off(): void
