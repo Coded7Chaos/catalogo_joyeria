@@ -3,6 +3,7 @@
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\CatalogoController;
 use App\Http\Controllers\AdminController;
+use App\Http\Controllers\Admin\AvisosController;
 use App\Http\Controllers\Admin\WhatsappAdminController;
 use App\Http\Controllers\McpCredencialesController;
 use Illuminate\Support\Facades\Route;
@@ -34,6 +35,12 @@ Route::middleware('auth')->group(function () {
 // Admin routes
 Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () {
     Route::get('/', [AdminController::class, 'dashboard'])->name('admin.dashboard');
+
+    // Notifications on this phone or computer (admin app)
+    Route::get('/avisos/clave', [AvisosController::class, 'clave'])->name('admin.avisos.clave');
+    Route::post('/avisos/suscripcion', [AvisosController::class, 'suscribir'])->name('admin.avisos.suscribir');
+    Route::delete('/avisos/suscripcion', [AvisosController::class, 'desuscribir'])->name('admin.avisos.desuscribir');
+    Route::post('/avisos/probar', [AvisosController::class, 'probar'])->name('admin.avisos.probar');
 
     // Image upload
     Route::post('/upload-image', [AdminController::class, 'uploadImage'])->name('admin.upload-image');

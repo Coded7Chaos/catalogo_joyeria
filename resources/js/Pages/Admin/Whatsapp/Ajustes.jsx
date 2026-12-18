@@ -161,13 +161,22 @@ function ControlDelBot({ form, zona, configuracion }) {
                 tipo="number"
                 ayuda="El bot espera a que el cliente termine de escribir, contando desde su último mensaje, y responde todo junto. Entre 15 y 40 se siente natural."
             />
-            <Campo
-                form={form}
-                clave="chatbot_precio_maximo" paso="1"
-                etiqueta="Precio máximo normal por producto (Bs)"
-                tipo="number"
-                ayuda="Si la clienta escribe un precio más alto, 0 o que no se entiende, el bot no envía el QR y pasa el chat a una persona para revisarlo. 0 = sin máximo."
-            />
+            <div className="grid gap-4 sm:grid-cols-2">
+                <Campo
+                    form={form}
+                    clave="chatbot_precio_minimo" paso="1"
+                    etiqueta="Precio mínimo normal por producto (Bs)"
+                    tipo="number"
+                    ayuda="Si escribe menos (por ejemplo «mio 2» en vez de 20), el bot no envía el QR y pasa el chat a una persona. 0 = sin mínimo."
+                />
+                <Campo
+                    form={form}
+                    clave="chatbot_precio_maximo" paso="1"
+                    etiqueta="Precio máximo normal por producto (Bs)"
+                    tipo="number"
+                    ayuda="Si escribe un precio más alto, 0 o que no se entiende, el bot no envía el QR y pasa el chat a una persona. 0 = sin máximo."
+                />
+            </div>
             <div className="grid gap-4 sm:grid-cols-2">
                 <Campo form={form} clave="chatbot_max_respuestas_chat_dia" paso="1" etiqueta="Máximo de respuestas por chat al día" tipo="number" ayuda="Al llegar, el chat pasa a una persona. 0 = sin límite." />
                 <Campo form={form} clave="chatbot_max_respuestas_dia" paso="1" etiqueta="Máximo de respuestas al día (todos los chats)" tipo="number" ayuda="Al llegar, el bot deja de responder hasta mañana. 0 = sin límite." />

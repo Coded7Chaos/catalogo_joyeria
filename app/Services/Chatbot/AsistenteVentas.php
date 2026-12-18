@@ -5,6 +5,7 @@ namespace App\Services\Chatbot;
 use App\Models\Venta;
 use App\Models\WhatsappContacto;
 use App\Models\WhatsappMensaje;
+use App\Services\Avisos\Avisos;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
@@ -157,6 +158,7 @@ class AsistenteVentas
     public function pasarAPersona(WhatsappContacto $contacto, string $motivo): void
     {
         $contacto->update(['modo' => 'humano', 'motivo_humano' => mb_strimwidth($motivo, 0, 250, '…')]);
+        app(Avisos::class)->chatParaPersona($contacto, $contacto->motivo_humano);
     }
 
     /** Blue ticks plus "escribiendo…" while Claude thinks. Best effort: a failure never stops the reply. */
@@ -298,7 +300,9 @@ class AsistenteVentas
     private function pedidoRaro(array $productos, array $preciosDelEquipo = []): ?string
     {
         $moneda = config('chatbot.moneda');
+        $minimo = (float) Ajustes::get('chatbot_precio_minimo');
         $maximo = (float) Ajustes::get('chatbot_precio_maximo');
+        $bs = fn (float $monto) => rtrim(rtrim(number_format($monto, 2, '.', ''), '0'), '.');
         $cantidadMaxima = (int) config('chatbot.live.cantidad_maxima');
 
         foreach ($productos as $p) {
@@ -309,8 +313,14 @@ class AsistenteVentas
             if (! is_numeric(str_replace(',', '.', $texto)) || $precio <= 0) {
                 return "el precio escrito ({$texto}) no es válido";
             }
-            if ($maximo > 0 && $precio > $maximo && ! in_array(round($precio, 2), $preciosDelEquipo, true)) {
-                return "precio de {$moneda} {$texto}, más alto que el máximo normal de {$moneda} ".rtrim(rtrim(number_format($maximo, 2, '.', ''), '0'), '.');
+            // A price the team wrote in a note for the bot is trusted, however high or low.
+            $delEquipo = in_array(round($precio, 2), $preciosDelEquipo, true);
+            if ($maximo > 0 && $precio > $maximo && ! $delEquipo) {
+                return "precio de {$moneda} {$texto}, más alto que el máximo normal de {$moneda} ".$bs($maximo);
+            }
+            // "mio 2" is most likely 20: better a person asks than charging Bs 2.
+            if ($minimo > 0 && $precio < $minimo && ! $delEquipo) {
+                return "precio de {$moneda} {$texto}, más bajo que el mínimo normal de {$moneda} ".$bs($minimo);
             }
             if ($cantidadMaxima > 0 && $cantidad > $cantidadMaxima) {
                 return "{$cantidad} unidades de un mismo producto";

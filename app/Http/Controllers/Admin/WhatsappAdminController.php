@@ -999,6 +999,7 @@ class WhatsappAdminController extends Controller
         $reglas['chatbot_max_respuestas_dia'] = 'nullable|integer|min:0|max:100000';
         $reglas['chatbot_aprobar_live'] = 'nullable|in:0,1';
         $reglas['chatbot_espera_segundos'] = 'nullable|integer|min:0|max:120';
+        $reglas['chatbot_precio_minimo'] = 'nullable|numeric|min:0|max:100000';
         $reglas['chatbot_precio_maximo'] = 'nullable|numeric|min:0|max:100000';
         $reglas['chatbot_aviso_ventana'] = 'nullable|in:0,1';
         $reglas['chatbot_proveedor'] = 'nullable|in:claude,local';

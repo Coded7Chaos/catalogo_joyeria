@@ -6,6 +6,7 @@ use App\Models\QrCobro;
 use App\Models\Variante;
 use App\Models\Venta;
 use App\Models\WhatsappContacto;
+use App\Services\Avisos\Avisos;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -450,7 +451,10 @@ class Pedidos
         $venta = $contacto->ventas()->where('estado', 'pendiente')->whereNotNull('id_qr')
             ->where(fn ($q) => $q->whereNull('url_comprobante')->orWhere('url_comprobante', ''))
             ->latest('id')->first();
-        $venta?->update(['url_comprobante' => $rutaImagen]);
+        if ($venta) {
+            $venta->update(['url_comprobante' => $rutaImagen]);
+            app(Avisos::class)->comprobante($venta);
+        }
     }
 
     private function pago(Venta $venta, float $monto, int $idAdmin): array

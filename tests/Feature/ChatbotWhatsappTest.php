@@ -22,6 +22,8 @@ use App\Models\WhatsappMensaje;
 use App\Services\Chatbot\AvisoVentana;
 use App\Services\Chatbot\ClienteConRespaldo;
 use App\Services\Chatbot\EtiquetasPdf;
+use App\Models\PushSuscripcion;
+use App\Services\Avisos\WebPush;
 use App\Services\Chatbot\ModeloLocal;
 use Illuminate\Support\Carbon;
 use RuntimeException;
@@ -61,6 +63,8 @@ class ChatbotWhatsappTest extends TestCase
             'graph.facebook.com/*/123456/media' => fn () => Http::response(['id' => 'subido-'.uniqid()]),
             // The store's local model (Ollama behind the Cloudflare Tunnel): answers queued in $this->ollama.
             'ia.test/*' => fn () => array_shift($this->ollama) ?? Http::response(['error' => 'sin respuesta de prueba'], 500),
+            // A browser's push service (Chrome's). An endpoint with "vieja" was dropped by its browser.
+            'fcm.googleapis.com/*' => fn ($pedido) => Http::response('', str_contains($pedido->url(), 'vieja') ? 410 : 201),
             '*' => Http::response([], 404),
         ]);
 
@@ -945,6 +949,176 @@ class ChatbotWhatsappTest extends TestCase
         }
         // A short label keeps its big letters: it isn't made smaller than it needs.
         $this->assertLessThan(100, $etiquetasPdf->altos()[0]);
+    }
+
+    // ── Precio mínimo y avisos al equipo (app instalable) ───────────────
+
+    public function test_a_price_below_the_minimum_goes_to_a_person_unless_the_team_wrote_it(): void
+    {
+        QrCobro::create(['monto' => 0, 'url_imagen' => 'qr/libre.png', 'reutilizable' => true]);
+        $this->claude->respuestas = [
+            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Producto del live', 'precio' => 2, 'cantidad' => 1]]]),
+            FakeClaude::texto('En un momento alguien del equipo te confirma.'),
+        ];
+        $this->webhook([$this->texto('mio 2')]); // most likely 20
+
+        $contacto = WhatsappContacto::firstOrFail();
+        $this->assertDatabaseCount('ventas', 0);
+        $this->assertSame('humano', $contacto->modo);
+        $this->assertStringContainsString('precio de Bs 2, más bajo que el mínimo normal de Bs 10', $contacto->motivo_humano);
+        $this->assertEquals(2, $contacto->pedido_por_revisar['productos'][0]['precio']);
+
+        // The team says it really is Bs 5: then it is trusted.
+        $this->claude->respuestas = [
+            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Llavero', 'precio' => 5, 'cantidad' => 1]]]),
+            FakeClaude::texto('Te envié el QR.'),
+        ];
+        $this->actingAs($this->admin())->postJson("/admin/whatsapp/chats/{$contacto->id}/nota-bot", ['texto' => 'Es un llavero de 5 Bs, sí cuesta 5', 'responder' => true])->assertOk();
+        $this->assertEquals(5, (float) Venta::firstOrFail()->monto_total);
+
+        // 0 turns the minimum off.
+        Ajuste::guardar(['chatbot_precio_minimo' => '0']);
+        $this->assertSame('0', \App\Services\Chatbot\Ajustes::get('chatbot_precio_minimo'));
+    }
+
+    public function test_push_messages_are_encrypted_as_the_web_push_standard_says(): void
+    {
+        // RFC 8291, appendix A: same keys and salt must give the same bytes.
+        $b = fn (string $t) => WebPush::decodificar($t);
+        $cuerpo = app(WebPush::class)->cifrar(
+            $b('V2hlbiBJIGdyb3cgdXAsIEkgd2FudCB0byBiZSBhIHdhdGVybWVsb24'),
+            $b('BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4'),
+            $b('BTBZMqHH6r4Tts7J_aSIgg'),
+            $b('DGv6ra1nlYgDCS1FRnbzlw'),
+            [$b('yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw'), $b('BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8')],
+        );
+
+        $this->assertSame(
+            'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8'
+            .'8pfeW0KbunFT06SuDKoJH9Ql87S1QUrdirN6GcG7sFz1y1sqLgVi1VhjVkHsUoEsbI_0LpXMuGvnzQ',
+            WebPush::codificar(substr($cuerpo, 0, 86)).WebPush::codificar(substr($cuerpo, 86)),
+        );
+    }
+
+    public function test_the_team_gets_a_notification_on_their_phones_when_the_bot_hands_a_chat_over(): void
+    {
+        $admin = $this->admin();
+        $telefono = $this->navegador();
+        $this->actingAs($admin)->postJson('/admin/avisos/suscripcion', $telefono['suscripcion'])->assertOk();
+        PushSuscripcion::create(['id_cliente' => $admin->id, 'endpoint' => 'https://fcm.googleapis.com/fcm/send/vieja', 'endpoint_hash' => PushSuscripcion::hash('https://fcm.googleapis.com/fcm/send/vieja'), 'p256dh' => $telefono['suscripcion']['keys']['p256dh'], 'auth' => $telefono['suscripcion']['keys']['auth']]);
+
+        $this->claude->respuestas = [
+            FakeClaude::herramienta('registrar_pedido', ['productos' => [['descripcion' => 'Producto del live', 'precio' => 2, 'cantidad' => 1]]]),
+            FakeClaude::texto('En un momento alguien del equipo te confirma.'),
+        ];
+        $this->webhook([$this->texto('mio 2')]);
+        $contacto = WhatsappContacto::firstOrFail();
+
+        $envio = $this->enviosPush()->first(fn ($p) => str_ends_with($p->url(), '/abc123'));
+        $this->assertNotNull($envio);
+        $this->assertSame('aes128gcm', $envio->header('Content-Encoding')[0]);
+        $this->assertStringStartsWith('vapid t=', $envio->header('Authorization')[0]);
+        $this->assertStringEndsWith(', k='.app(WebPush::class)->clavePublica(), $envio->header('Authorization')[0]);
+
+        // Only the phone can read it, and it says what happened and where to go.
+        $aviso = json_decode($this->descifrar($envio->body(), $telefono), true);
+        $this->assertSame('Ana necesita a una persona', $aviso['titulo']);
+        $this->assertStringContainsString('más bajo que el mínimo normal de Bs 10', $aviso['texto']);
+        $this->assertSame("/admin/whatsapp?c={$contacto->id}", $aviso['url']);
+
+        // The phone whose browser dropped the notifications is forgotten.
+        $this->assertSame(['https://fcm.googleapis.com/fcm/send/abc123'], PushSuscripcion::pluck('endpoint')->all());
+        $this->assertNotNull(PushSuscripcion::first()->ultimo_envio_at);
+    }
+
+    public function test_a_payment_receipt_notifies_the_team(): void
+    {
+        $venta = $this->pedidoConQr(30);
+        $venta->contactoWhatsapp->update(['modo' => 'humano', 'nombre_perfil' => 'Ana']);
+        $telefono = $this->navegador();
+        $this->actingAs($this->admin())->postJson('/admin/avisos/suscripcion', $telefono['suscripcion'])->assertOk();
+
+        $this->webhook([$this->imagen('wamid.2')]);
+
+        $this->assertSame('whatsapp/'.now()->format('Y/m').'/', substr((string) $venta->fresh()->url_comprobante, 0, 17));
+        $aviso = json_decode($this->descifrar($this->enviosPush()->sole()->body(), $telefono), true);
+        $this->assertSame("Comprobante del pedido #{$venta->id}", $aviso['titulo']);
+        $this->assertSame('Ana envió el comprobante de Bs 30.00. Revisa el pago.', $aviso['texto']);
+        $this->assertSame('/admin/whatsapp/pedidos?q=%23'.$venta->id, $aviso['url']);
+    }
+
+    public function test_each_phone_turns_its_notifications_on_tests_them_and_turns_them_off(): void
+    {
+        $admin = $this->admin();
+        $telefono = $this->navegador();
+        $endpoint = $telefono['suscripcion']['endpoint'];
+
+        // The site's key is made once; its private half is stored encrypted.
+        $clave = $this->actingAs($admin)->getJson('/admin/avisos/clave')->assertOk()->json('clave');
+        $this->assertSame(65, strlen(WebPush::decodificar($clave)));
+        $this->assertSame($clave, $this->actingAs($admin)->getJson('/admin/avisos/clave')->json('clave'));
+        $this->assertStringNotContainsString('PRIVATE KEY', (string) Ajuste::find('push_vapid_privada')->valor);
+
+        // Only real push services, over https.
+        $otro = $telefono['suscripcion'];
+        $this->actingAs($admin)->postJson('/admin/avisos/suscripcion', ['endpoint' => 'https://intranet.local/x'] + $otro)->assertStatus(422);
+        $this->actingAs($admin)->postJson('/admin/avisos/suscripcion', ['endpoint' => 'http://fcm.googleapis.com/fcm/send/x'] + $otro)->assertJsonValidationErrors('endpoint');
+        $this->actingAs($admin)->postJson('/admin/avisos/suscripcion', ['endpoint' => $endpoint, 'keys' => []])->assertJsonValidationErrors(['keys.p256dh', 'keys.auth']);
+        $this->assertDatabaseCount('push_suscripciones', 0);
+
+        $this->actingAs($admin)->postJson('/admin/avisos/suscripcion', $telefono['suscripcion'])->assertOk();
+        $this->actingAs($admin)->postJson('/admin/avisos/suscripcion', $telefono['suscripcion'])->assertOk(); // again: same device
+        $this->assertDatabaseCount('push_suscripciones', 1);
+
+        $this->actingAs($admin)->postJson('/admin/avisos/probar', ['endpoint' => $endpoint])->assertOk();
+        $this->assertSame('Avisos activados ✓', json_decode($this->descifrar($this->enviosPush()->sole()->body(), $telefono), true)['titulo']);
+
+        $this->actingAs($admin)->deleteJson('/admin/avisos/suscripcion', ['endpoint' => $endpoint])->assertOk();
+        $this->assertDatabaseCount('push_suscripciones', 0);
+        $this->actingAs($admin)->postJson('/admin/avisos/probar', ['endpoint' => $endpoint])->assertStatus(422);
+
+        // Customers can't: they are sent away from the panel.
+        $this->actingAs(Cliente::factory()->create(['role' => 'cliente']))->postJson('/admin/avisos/suscripcion', $telefono['suscripcion'])->assertRedirect();
+        $this->assertDatabaseCount('push_suscripciones', 0);
+    }
+
+    /** A browser's own keys and the subscription it would give the page. */
+    private function navegador(): array
+    {
+        $privada = openssl_pkey_new(['curve_name' => 'prime256v1', 'private_key_type' => OPENSSL_KEYTYPE_EC]);
+        $ec = openssl_pkey_get_details($privada)['ec'];
+        $publica = "\x04".str_pad($ec['x'], 32, "\0", STR_PAD_LEFT).str_pad($ec['y'], 32, "\0", STR_PAD_LEFT);
+        $secreto = random_bytes(16);
+
+        return ['privada' => $privada, 'publica' => $publica, 'secreto' => $secreto, 'suscripcion' => [
+            'endpoint' => 'https://fcm.googleapis.com/fcm/send/abc123',
+            'keys' => ['p256dh' => WebPush::codificar($publica), 'auth' => WebPush::codificar($secreto)],
+        ]];
+    }
+
+    private function enviosPush()
+    {
+        return collect(Http::recorded())->map(fn ($par) => $par[0])->filter(fn ($r) => str_contains($r->url(), 'fcm.googleapis.com'))->values();
+    }
+
+    /** What the browser does with a push message (RFC 8291), with its private key. */
+    private function descifrar(string $cuerpo, array $navegador): string
+    {
+        $sal = substr($cuerpo, 0, 16);
+        $largo = ord($cuerpo[20]);
+        $publicaServidor = substr($cuerpo, 21, $largo);
+        $cifrado = substr($cuerpo, 21 + $largo);
+        $pem = "-----BEGIN PUBLIC KEY-----\n".chunk_split(base64_encode(hex2bin('3059301306072a8648ce3d020106082a8648ce3d030107034200').$publicaServidor), 64, "\n")."-----END PUBLIC KEY-----\n";
+
+        $compartido = openssl_pkey_derive(openssl_pkey_get_public($pem), $navegador['privada'], 32);
+        $ikm = hash_hkdf('sha256', $compartido, 32, "WebPush: info\0".$navegador['publica'].$publicaServidor, $navegador['secreto']);
+        $cek = hash_hkdf('sha256', $ikm, 16, "Content-Encoding: aes128gcm\0", $sal);
+        $nonce = hash_hkdf('sha256', $ikm, 12, "Content-Encoding: nonce\0", $sal);
+        $plano = openssl_decrypt(substr($cifrado, 0, -16), 'aes-128-gcm', $cek, OPENSSL_RAW_DATA, $nonce, substr($cifrado, -16));
+        $this->assertNotFalse($plano, 'El navegador no pudo descifrar el aviso.');
+        $this->assertSame("\x02", substr($plano, -1));
+
+        return substr($plano, 0, -1);
     }
 
     // ── Modelo local de respaldo (Ollama) ───────────────────────────────

@@ -36,6 +36,7 @@ class Ajustes
         'chatbot_max_respuestas_dia' => '200',
         'chatbot_aprobar_live' => '1',
         'chatbot_espera_segundos' => '25',
+        'chatbot_precio_minimo' => '10',
         'chatbot_precio_maximo' => '300',
         'chatbot_aviso_ventana' => '1',
         // Which model answers (claude | local), and whether the other one answers when it fails.
@@ -49,8 +50,8 @@ class Ajustes
         'chatbot_respuestas_activas', 'chatbot_requiere_aprobacion', 'chatbot_horario_activo',
         'chatbot_horario_desde', 'chatbot_horario_hasta', 'chatbot_horario_dias',
         'chatbot_max_respuestas_chat_dia', 'chatbot_max_respuestas_dia',
-        'chatbot_aprobar_live', 'chatbot_espera_segundos', 'chatbot_precio_maximo', 'chatbot_aviso_ventana',
-        'chatbot_proveedor', 'chatbot_respaldo', 'chatbot_local_modelo',
+        'chatbot_aprobar_live', 'chatbot_espera_segundos', 'chatbot_precio_minimo', 'chatbot_precio_maximo',
+        'chatbot_aviso_ventana', 'chatbot_proveedor', 'chatbot_respaldo', 'chatbot_local_modelo',
     ];
 
     public static function todos(): array
