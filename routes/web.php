@@ -111,6 +111,7 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::post('/chats/{id}/responder', 'responder')->name('responder');
         Route::post('/chats/{id}/archivar', 'archivar')->name('archivar');
         Route::post('/chats/{id}/fijar', 'fijar')->name('fijar');
+        Route::post('/chats/{id}/cerrar', 'cerrar')->name('cerrar');
         Route::post('/chats/{id}/no-leido', 'noLeido')->name('no-leido');
         Route::post('/chats/{id}/nota-bot', 'notaParaBot')->name('nota-bot');
         Route::get('/chats/{id}/capturas', 'capturas')->name('capturas');
@@ -138,6 +139,7 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::post('/pedidos/{id}/nota', 'pedidoNota')->name('pedidos.nota');
         Route::post('/pedidos/foto', 'fotoDePedido')->name('pedidos.foto');
         Route::post('/pedidos/{id}/editar', 'pedidoEditar')->name('pedidos.editar');
+        Route::post('/pedidos/{id}/productos/{indice}', 'pedidoProducto')->whereNumber('indice')->name('pedidos.producto');
         Route::post('/pedidos/{id}/cancelar', 'pedidoCancelar')->name('pedidos.cancelar');
         Route::post('/pedidos/{id}/entregado', 'pedidoEntregado')->name('pedidos.entregado');
         Route::post('/pedidos/{id}/qr', 'pedidoQr')->name('pedidos.qr');
@@ -145,6 +147,8 @@ Route::middleware(['auth', IsAdmin::class])->prefix('admin')->group(function () 
         Route::get('/qr', 'qrs')->name('qr');
         Route::post('/qr', 'qrStore')->name('qr.store');
         Route::delete('/qr/{id}', 'qrDestroy')->name('qr.destroy');
+
+        Route::get('/auditoria', [\App\Http\Controllers\Admin\AuditoriaController::class, 'index'])->name('auditoria');
 
         Route::get('/ajustes', 'ajustes')->name('ajustes');
         Route::put('/ajustes', 'ajustesUpdate')->name('ajustes.update');

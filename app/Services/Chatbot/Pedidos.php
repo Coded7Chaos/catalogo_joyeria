@@ -7,6 +7,7 @@ use App\Models\Variante;
 use App\Models\Venta;
 use App\Models\WhatsappContacto;
 use App\Models\WhatsappMensaje;
+use App\Services\Auditoria;
 use App\Services\Avisos\Avisos;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -19,9 +20,7 @@ use InvalidArgumentException;
  */
 class Pedidos
 {
-    public function __construct(private Mensajeria $mensajeria)
-    {
-    }
+    public function __construct(private Mensajeria $mensajeria) {}
 
     /**
      * Registers what a customer wants from a TikTok live: each product is a screenshot plus the
@@ -29,10 +28,9 @@ class Pedidos
      * is replaced by the new list; after a receipt, a new order is created.
      *
      * @param  array<int, array{descripcion: string, precio: float|int|string, cantidad?: int, imagen?: int|null}>  $items
-     * The second value says what to do about the QR:
-     * 'enviar' (send one), 'igual' (nothing changed, the customer has it), 'libre' (the total changed, but
-     * the customer's open-amount QR works for any amount) or 'del_chat' (the team already sent a QR in the chat).
-     *
+     *                                                                                                                      The second value says what to do about the QR:
+     *                                                                                                                      'enviar' (send one), 'igual' (nothing changed, the customer has it), 'libre' (the total changed, but
+     *                                                                                                                      the customer's open-amount QR works for any amount) or 'del_chat' (the team already sent a QR in the chat).
      * @return array{0: Venta, 1: string}
      */
     public function registrarDelLive(WhatsappContacto $contacto, array $items): array
@@ -208,6 +206,85 @@ class Pedidos
         return $cambioTotal;
     }
 
+    /**
+     * Changes one product of the order, right on its card: the photo and the name always; the quantity
+     * and the price only while the order waits for payment, so what was paid always matches the total.
+     *
+     * @param  array{descripcion?: string, cantidad?: int, precio?: float|string, foto?: ?string, quitar_foto?: bool}  $datos
+     * @return array{antes: array, despues: array, cambio_total: bool}
+     */
+    public function editarProducto(Venta $venta, int $indice, array $datos): array
+    {
+        if ($venta->estado === 'cancelado') {
+            throw new InvalidArgumentException('Un pedido cancelado no se puede editar.');
+        }
+        $items = array_values($venta->items_live ?? []);
+        if (! isset($items[$indice])) {
+            throw new InvalidArgumentException('Ese producto ya no está en el pedido. Recarga la página.');
+        }
+
+        $antes = $items[$indice] + ['descripcion' => '', 'cantidad' => 1, 'precio' => 0, 'imagen' => null];
+        $despues = $antes;
+
+        if (array_key_exists('descripcion', $datos)) {
+            $descripcion = trim(preg_replace('/\s+/', ' ', (string) $datos['descripcion']));
+            if ($descripcion === '') {
+                throw new InvalidArgumentException('Escribe el nombre del producto.');
+            }
+            $despues['descripcion'] = mb_substr($descripcion, 0, 120);
+        }
+
+        if (! empty($datos['quitar_foto'])) {
+            $despues['imagen'] = null;
+        } elseif (filled($datos['foto'] ?? null)) {
+            $despues['imagen'] = self::fotoSubida((string) $datos['foto']);
+        }
+
+        $cantidad = array_key_exists('cantidad', $datos) ? (int) $datos['cantidad'] : (int) $antes['cantidad'];
+        $precio = array_key_exists('precio', $datos) ? round((float) str_replace(',', '.', (string) $datos['precio']), 2) : round((float) $antes['precio'], 2);
+        if ($cantidad !== (int) $antes['cantidad'] || $precio !== round((float) $antes['precio'], 2)) {
+            if ($venta->estado !== 'pendiente') {
+                throw new InvalidArgumentException('La cantidad y el precio solo se pueden cambiar mientras el pedido está por cobrar: este ya está pagado.');
+            }
+            if ($precio <= 0) {
+                throw new InvalidArgumentException('El precio tiene que ser mayor a 0.');
+            }
+            if ($cantidad < 1 || $cantidad > config('chatbot.live.cantidad_maxima')) {
+                throw new InvalidArgumentException('La cantidad va de 1 a '.config('chatbot.live.cantidad_maxima').'.');
+            }
+        }
+        $despues['cantidad'] = $cantidad;
+        $despues['precio'] = $precio;
+
+        $items[$indice] = $despues;
+        $cambios = $this->datosDeLineas($venta->contactoWhatsapp, $items);
+        $cambioTotal = $cambios['monto_total'] !== round((float) $venta->monto_total, 2);
+
+        $pagado = round((float) $venta->monto_pagado, 2);
+        if ($cambioTotal && $pagado > 0 && $cambios['monto_total'] <= $pagado) {
+            throw new InvalidArgumentException('El total no puede quedar en '.$this->dinero($cambios['monto_total'])
+                .': ya pagó '.$this->dinero($pagado).'. Si con eso está todo pagado, usa «Dar por pagado así».');
+        }
+
+        DB::transaction(function () use ($venta, $cambios, $cambioTotal) {
+            // A QR for the old amount no longer fits: it goes back to the free ones (an open-amount QR still works).
+            if ($cambioTotal && $venta->qr && ! $this->esMontoLibre($venta->qr)) {
+                $this->liberarQr($venta);
+                $cambios['id_qr'] = null;
+            }
+            $venta->update($cambios);
+        });
+
+        return ['antes' => $antes, 'despues' => $despues, 'cambio_total' => $cambioTotal];
+    }
+
+    /** The order's products in one line, for the audit log: "2 × Brillo (Bs 10.00), 1 × Aretes (Bs 25.00)". */
+    public static function resumenProductos(?array $items): string
+    {
+        return collect($items ?? [])->map(fn ($i) => ($i['cantidad'] ?? 1).' × '.($i['descripcion'] ?? 'Producto')
+            .' ('.config('chatbot.moneda').' '.number_format((float) ($i['precio'] ?? 0), 2).')')->implode(', ');
+    }
+
     /** @return array<int, array{descripcion: string, cantidad: int, precio: float, imagen: ?string}> */
     private function lineas(WhatsappContacto $contacto, array $items): array
     {
@@ -218,13 +295,13 @@ class Pedidos
         return array_map(fn ($item) => $this->lineaDelLive($contacto, (array) $item), array_values($items));
     }
 
-    private function datosDeLineas(WhatsappContacto $contacto, array $lineas): array
+    private function datosDeLineas(?WhatsappContacto $contacto, array $lineas): array
     {
         return [
             'items_live' => $lineas,
             'monto_total' => round(collect($lineas)->sum(fn ($l) => $l['precio'] * $l['cantidad']), 2),
             'observaciones' => collect($lineas)->map(fn ($l) => "{$l['cantidad']} × {$l['descripcion']} (".number_format($l['precio'], 2).')')
-                ->push('WhatsApp: +'.$contacto->wa_id)->implode("\n"),
+                ->when($contacto, fn ($c) => $c->push('WhatsApp: +'.$contacto->wa_id))->implode("\n"),
         ];
     }
 
@@ -657,6 +734,7 @@ class Pedidos
             ->latest('id')->first();
         if ($venta) {
             $venta->update(['url_comprobante' => $rutaImagen]);
+            Auditoria::delBot('pedido.comprobante', 'pedido', $venta, "Guardó el comprobante que mandó {$contacto->nombre_visible} para el pedido #{$venta->id}.");
             app(Avisos::class)->comprobante($venta);
         }
     }

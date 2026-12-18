@@ -4,6 +4,7 @@ namespace App\Services\Chatbot;
 
 use App\Models\WhatsappContacto;
 use App\Models\WhatsappMensaje;
+use App\Services\Auditoria;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -126,6 +127,7 @@ class Control
         }
 
         $contacto->update(['aprobacion' => 'aprobado']);
+        Auditoria::delBot('chat.aprobado_live', 'chat', $contacto, "Aprobó solo el chat de {$contacto->nombre_visible}: escribió por el live.");
 
         return true;
     }

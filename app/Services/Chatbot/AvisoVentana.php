@@ -3,6 +3,7 @@
 namespace App\Services\Chatbot;
 
 use App\Models\Venta;
+use App\Services\Auditoria;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -43,6 +44,8 @@ class AvisoVentana
             }
 
             $this->mensajeria->enviarTexto($contacto, $this->mensaje($ventas), 'bot');
+            Auditoria::delBot('chat.aviso_ventana', 'chat', $contacto, 'Le escribió a '.$contacto->nombre_visible.' antes de que se cierren las 24 horas (pedido #'
+                .$ventas->pluck('id')->implode(' y #').').');
 
             // Counted even if WhatsApp refused it, so a failing chat is not retried every few minutes.
             Venta::whereIn('id', $ventas->pluck('id'))->update([
@@ -58,6 +61,7 @@ class AvisoVentana
     /**
      * Paid WhatsApp orders not delivered yet, grouped by chat, whose customer wrote in the last 24 hours
      * and did not get a notice since then (one notice per window, a few per order at most).
+     * Chats the team closed are left alone: the conversation is over.
      *
      * @return Collection<int, Collection<int, Venta>>
      */
@@ -70,6 +74,7 @@ class AvisoVentana
             ->where('avisos_ventana', '<', (int) config('chatbot.aviso_ventana.maximo'))
             ->whereHas('contactoWhatsapp', fn ($q) => $q
                 ->where('aprobacion', '!=', 'bloqueado')
+                ->whereNull('cerrado_at')
                 ->where('ultimo_entrante_at', '>', now()->subDay()))
             ->with('contactoWhatsapp')
             ->get()

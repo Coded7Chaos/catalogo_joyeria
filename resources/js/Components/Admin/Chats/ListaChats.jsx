@@ -77,6 +77,7 @@ function FilaChat({ c, activo, filtro, vista, acciones }) {
                     </div>
                     <div className="mt-1 flex flex-wrap gap-1 empty:hidden">
                         {c.archivado && <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] uppercase tracking-wider text-gray-600">Archivado</span>}
+                        {c.cerrado && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] uppercase tracking-wider text-emerald-700">Cerrado</span>}
                         {c.aprobacion === 'pendiente' && <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] uppercase tracking-wider text-violet-800">Por aprobar</span>}
                         {c.aprobacion === 'bloqueado' && <span className="rounded-full bg-gray-200 px-2 py-0.5 text-[10px] uppercase tracking-wider text-gray-600">Ignorado</span>}
                         {c.aprobacion === 'aprobado' && c.modo === 'humano' && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] uppercase tracking-wider text-amber-800">Persona</span>}

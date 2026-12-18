@@ -7,6 +7,7 @@ import Compositor from './Compositor';
 import EditorPedido, { precioDe } from './EditorPedido';
 import { urlChats } from './ListaChats';
 import { Avatar, Icono, MenuAcciones, Modal } from './Piezas';
+import { borradores } from './borradores';
 import { dia, mismoDia, useMedia } from './utilidades';
 
 const CADA = 3000; // ms between checks for new messages
@@ -162,7 +163,7 @@ function MensajeParaBot({ contacto, abierto, alCerrar, alEnviar }) {
 
 export default function Conversacion({ inicial, ancla, filtro, vista, acciones, className = '' }) {
     const [datos, setDatos] = useState(inicial);
-    const [respondiendo, setRespondiendo] = useState(null);
+    const [respondiendo, setRespondiendo] = useState(() => borradores.respondiendo(inicial.contacto.id));
     const [resaltado, setResaltado] = useState(null);
     const [cargando, setCargando] = useState(false);
     const [nuevosAbajo, setNuevosAbajo] = useState(0);
@@ -184,6 +185,8 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
 
     const { contacto, mensajes, pedidos } = datos;
     const nombre = contacto.nombre_visible;
+
+    useEffect(() => borradores.guardarRespondiendo(contacto.id, respondiendo), [contacto.id, respondiendo]);
 
     // Page reloads (approving, taking control...) bring fresh data: keep the older messages already loaded.
     useEffect(() => {
@@ -324,6 +327,7 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
     const cambiarModo = (modo) => router.post(`/admin/whatsapp/chats/${contacto.id}/modo`, { modo }, { preserveScroll: true, preserveState: true });
     const cambiarAprobacion = (aprobacion) => router.post(`/admin/whatsapp/chats/${contacto.id}/aprobacion`, { aprobacion }, { preserveScroll: true, preserveState: true });
     const responderConBot = () => router.post(`/admin/whatsapp/chats/${contacto.id}/responder`, {}, { preserveScroll: true, preserveState: true });
+    const cerrarChat = (cerrado) => router.post(`/admin/whatsapp/chats/${contacto.id}/cerrar`, { cerrado }, { preserveScroll: true, preserveState: true });
     // The team's notes for the bot are not part of the conversation.
     const esperaRespuesta = contacto.ventana_abierta && mensajes.findLast((m) => m.direccion !== 'interno')?.direccion === 'entrante';
     const porRevisar = contacto.pedido_por_revisar;
@@ -331,6 +335,7 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
     const opcionesBot = [
         contacto.aprobacion === 'aprobado' && esperaRespuesta && { texto: 'Responder con el bot', icono: 'enviar', alHacer: responderConBot },
         contacto.aprobacion === 'aprobado' && (contacto.modo === 'bot' ? { texto: 'Tomar el control', icono: 'persona', alHacer: () => cambiarModo('humano') } : { texto: 'Devolver al bot', icono: 'rotar', alHacer: () => cambiarModo('bot') }),
+        contacto.cerrado ? { texto: 'Reabrir chat', icono: 'rotar', alHacer: () => cerrarChat(false) } : { texto: 'Cerrar chat', icono: 'listo', alHacer: () => cerrarChat(true) },
     ].filter(Boolean);
 
     const soltar = (e) => {
@@ -411,6 +416,14 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
                     </button>
                 </div>
             )}
+            {contacto.cerrado && (
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-900">
+                    <span>Chat cerrado: el bot no le escribirá por su cuenta, ni el aviso antes de que se cierren las 24 horas. Si el cliente vuelve a escribir, se abre solo.</span>
+                    <button onClick={() => cerrarChat(false)} className="underline underline-offset-4 hover:text-vino">
+                        Reabrir chat
+                    </button>
+                </div>
+            )}
             {contacto.aprobacion === 'aprobado' && contacto.modo === 'bot' && datos.pausa_bot && <div className="shrink-0 border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800">El bot no responde solo ahora: {datos.pausa_bot}</div>}
             {contacto.aprobacion === 'aprobado' && contacto.modo === 'humano' && (
                 <div className="shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800">
@@ -453,7 +466,7 @@ export default function Conversacion({ inicial, ancla, filtro, vista, acciones, 
                             }
                             opciones={[
                                 { texto: 'Editar pedido', icono: 'nota', alHacer: () => setEditor({ pedido: p.edicion }), oculto: p.estado === 'cancelado' || !p.edicion },
-                                { texto: 'Ver en Pedidos', icono: 'bolsa', alHacer: () => router.visit(`/admin/whatsapp/pedidos?q=${p.id}`) },
+                                { texto: 'Ver en Pedidos', icono: 'bolsa', alHacer: () => router.visit(`/admin/whatsapp/pedidos?pedido=${p.id}`) },
                             ]}
                         />
                     );

@@ -10,6 +10,7 @@ use App\Models\QrCobro;
 use App\Models\Venta;
 use App\Models\WhatsappContacto;
 use App\Models\WhatsappMensaje;
+use App\Services\Auditoria;
 use App\Services\Chatbot\Ajustes;
 use App\Services\Chatbot\AsistenteVentas;
 use App\Services\Chatbot\ClienteConRespaldo;
@@ -210,10 +211,29 @@ class WhatsappAdminController extends Controller
         $contacto = WhatsappContacto::findOrFail($id);
         $archivar = $request->boolean('archivado', true);
         $contacto->update(['archivado_at' => $archivar ? now() : null] + ($archivar ? ['fijado_at' => null] : []));
+        Auditoria::deModelo($archivar ? 'chat.archivado' : 'chat.desarchivado', 'chat', $contacto,
+            ($archivar ? 'Archivó el chat de ' : 'Sacó de archivados el chat de ').$contacto->nombre_visible.'.');
 
         return back()->with('status', $archivar
             ? "Chat de {$contacto->nombre_visible} archivado. Si el cliente vuelve a escribir, regresa a la lista."
             : "El chat de {$contacto->nombre_visible} volvió a la lista.");
+    }
+
+    /**
+     * A closed chat is a conversation that is over: the bot does not write to the customer on its own
+     * (the notice before the 24-hour window ends). It opens again by itself when the customer writes.
+     */
+    public function cerrar(Request $request, int $id)
+    {
+        $contacto = WhatsappContacto::findOrFail($id);
+        $cerrar = $request->boolean('cerrado', true);
+        $contacto->update(['cerrado_at' => $cerrar ? now() : null]);
+        Auditoria::deModelo($cerrar ? 'chat.cerrado' : 'chat.reabierto', 'chat', $contacto,
+            ($cerrar ? 'Cerró el chat de ' : 'Reabrió el chat de ').$contacto->nombre_visible.'.');
+
+        return back()->with('status', $cerrar
+            ? "Chat de {$contacto->nombre_visible} cerrado. El bot no le escribirá por su cuenta; si el cliente vuelve a escribir, se abre solo."
+            : "El chat de {$contacto->nombre_visible} está abierto otra vez.");
     }
 
     /** Pinned chats stay on top of the list. */
@@ -246,6 +266,7 @@ class WhatsappAdminController extends Controller
         $request->validate(['confirmacion' => 'required|in:ELIMINAR'], ['confirmacion.*' => 'Para eliminar el chat escribe ELIMINAR.']);
 
         $borrados = $this->mensajeria->eliminarChat($contacto);
+        Auditoria::deModelo('chat.eliminado', 'chat', $contacto, "Eliminó el chat de {$contacto->nombre_visible} (+{$contacto->wa_id}): {$borrados} ".($borrados === 1 ? 'mensaje' : 'mensajes').'.');
 
         return redirect()->route('admin.whatsapp.chats', $this->volverA($request, $id))
             ->with('status', "Chat de {$contacto->nombre_visible} eliminado (".$borrados.($borrados === 1 ? " mensaje" : " mensajes")."). El contacto y sus pedidos se conservan.");
@@ -311,6 +332,9 @@ class WhatsappAdminController extends Controller
             // Handing the chat to the bot is also approving it.
             ...($datos['modo'] === 'bot' ? ['aprobacion' => 'aprobado'] : []),
         ]);
+        Auditoria::deModelo('chat.modo', 'chat', $contacto, $datos['modo'] === 'bot'
+            ? "Devolvió al bot el chat de {$contacto->nombre_visible}."
+            : "Tomó el control del chat de {$contacto->nombre_visible}.");
 
         return back()->with('status', $datos['modo'] === 'bot' ? 'El asistente vuelve a responder este chat.' : 'Tomaste el control de este chat.');
     }
@@ -322,6 +346,11 @@ class WhatsappAdminController extends Controller
         $datos = $request->validate(['aprobacion' => 'required|in:aprobado,bloqueado,pendiente']);
 
         $contacto->update(['aprobacion' => $datos['aprobacion']] + ($datos['aprobacion'] === 'aprobado' ? ['modo' => 'bot', 'motivo_humano' => null] : []));
+        Auditoria::deModelo('chat.aprobacion', 'chat', $contacto, match ($datos['aprobacion']) {
+            'aprobado' => "Aprobó el chat de {$contacto->nombre_visible}: el bot puede responderle.",
+            'bloqueado' => "Ignoró el chat de {$contacto->nombre_visible}: el bot no le responde.",
+            default => "Dejó pendiente de aprobación el chat de {$contacto->nombre_visible}.",
+        });
 
         if ($datos['aprobacion'] === 'aprobado') {
             return $this->responderAhora($contacto, 'Chat aprobado.');
@@ -346,6 +375,7 @@ class WhatsappAdminController extends Controller
     {
         $datos = $request->validate(['activo' => 'required|boolean']);
         Ajuste::guardar(['chatbot_respuestas_activas' => $datos['activo'] ? '1' : '0']);
+        Auditoria::registrar('ajustes.encendido', 'ajustes', null, $datos['activo'] ? 'Encendió las respuestas del bot.' : 'Apagó las respuestas del bot.');
 
         return back()->with('status', $datos['activo'] ? 'Respuestas del bot encendidas.' : 'Respuestas del bot apagadas: los mensajes se guardan y nadie responde solo.');
     }
@@ -355,6 +385,7 @@ class WhatsappAdminController extends Controller
     {
         $datos = $request->validate(['proveedor' => 'required|in:claude,local']);
         Ajuste::guardar(['chatbot_proveedor' => $datos['proveedor']]);
+        Auditoria::registrar('ajustes.proveedor', 'ajustes', null, $datos['proveedor'] === 'local' ? 'Cambió a que responda el modelo local.' : 'Cambió a que responda Claude.');
 
         return back()->with('status', $datos['proveedor'] === 'local'
             ? 'Ahora responde el modelo local ('.app(ModeloLocal::class)->modelo().').'
@@ -421,21 +452,30 @@ class WhatsappAdminController extends Controller
         }
 
         // Numbers saved by hand are known people, so the bot may answer them without approval.
-        WhatsappContacto::create($datos + ['aprobacion' => 'aprobado']);
+        $contacto = WhatsappContacto::create($datos + ['aprobacion' => 'aprobado']);
+        Auditoria::deModelo('contacto.creado', 'contacto', $contacto, "Agregó el contacto {$contacto->nombre_visible} (+{$contacto->wa_id}).");
 
         return back()->with('status', 'Contacto guardado.');
     }
 
     public function contactoUpdate(Request $request, int $id)
     {
-        WhatsappContacto::findOrFail($id)->update($this->validarContacto($request));
+        $contacto = WhatsappContacto::findOrFail($id);
+        $antes = $contacto->only(['nombre', 'notas']);
+        $contacto->update($this->validarContacto($request));
+        $cambios = Auditoria::diferencias($antes, $contacto->only(['nombre', 'notas']), ['nombre' => 'Nombre', 'notas' => 'Notas']);
+        if ($cambios !== []) {
+            Auditoria::deModelo('contacto.editado', 'contacto', $contacto, "Editó el contacto +{$contacto->wa_id}.", $cambios);
+        }
 
         return back()->with('status', 'Contacto actualizado.');
     }
 
     public function contactoDestroy(int $id)
     {
-        WhatsappContacto::findOrFail($id)->delete();
+        $contacto = WhatsappContacto::findOrFail($id);
+        $contacto->delete();
+        Auditoria::deModelo('contacto.eliminado', 'contacto', $contacto, "Eliminó el contacto {$contacto->nombre_visible} (+{$contacto->wa_id}) y su chat.");
 
         return redirect()->route('admin.whatsapp.contactos')->with('status', 'Contacto y su chat eliminados.');
     }
@@ -447,18 +487,133 @@ class WhatsappAdminController extends Controller
 
     private const PESTANAS_ANTIGUAS = ['pendiente' => 'por_cobrar', 'pagado' => 'por_entregar', 'cancelado' => 'cancelados'];
 
+    /** What the audit log compares when an order is edited. */
+    private const CAMPOS_PEDIDO = [
+        'nombre_entrega' => 'Nombre y apellido',
+        'punto_entrega' => 'Punto de entrega',
+        'productos' => 'Productos',
+        'total' => 'Total',
+    ];
+
+    private const ETIQUETAS_AJUSTES = [
+        'chatbot_nombre_tienda' => 'Nombre de la tienda',
+        'chatbot_presentacion' => 'Sobre la tienda',
+        'chatbot_horario' => 'Horario, dirección y contacto',
+        'chatbot_envios' => 'Envíos a otras ciudades o delivery',
+        'chatbot_costo_envio' => 'Costo de envío',
+        'chatbot_envio_gratis_desde' => 'Envío gratis desde',
+        'chatbot_recojo' => 'Puntos de entrega',
+        'chatbot_politicas' => 'Cambios, devoluciones y garantía',
+        'chatbot_preguntas' => 'Preguntas frecuentes',
+        'chatbot_instrucciones' => 'Indicaciones para el bot',
+        'chatbot_mensaje_pago_confirmado' => 'Mensaje cuando verificas un pago',
+        'chatbot_mensaje_traspaso' => 'Qué decir al pasar el chat a una persona',
+        'chatbot_mensaje_aviso_ventana' => 'Mensaje del aviso de 24 horas',
+        'chatbot_mensaje_qr' => 'Mensaje al enviar el QR',
+        'chatbot_respuestas_activas' => 'Respuestas del bot encendidas',
+        'chatbot_requiere_aprobacion' => 'Aprobar cada chat nuevo',
+        'chatbot_horario_activo' => 'Responder solo en un horario',
+        'chatbot_horario_desde' => 'Horario desde',
+        'chatbot_horario_hasta' => 'Horario hasta',
+        'chatbot_horario_dias' => 'Días del horario',
+        'chatbot_max_respuestas_chat_dia' => 'Máximo de respuestas por chat al día',
+        'chatbot_max_respuestas_dia' => 'Máximo de respuestas al día',
+        'chatbot_aprobar_live' => 'Aprobar solos los chats del live',
+        'chatbot_espera_segundos' => 'Esperar antes de responder (segundos)',
+        'chatbot_precio_minimo' => 'Precio mínimo normal',
+        'chatbot_precio_maximo' => 'Precio máximo normal',
+        'chatbot_aviso_ventana' => 'Aviso antes de que se cierren las 24 horas',
+        'chatbot_leer_imagenes' => 'El bot lee las capturas',
+        'chatbot_leer_comprobantes' => 'El bot lee los comprobantes',
+        'chatbot_proveedor' => 'Quién responde',
+        'chatbot_respaldo' => 'Si falla, que responda el otro modelo',
+        'chatbot_local_modelo' => 'Modelo local',
+    ];
+
+    /** @return array<string, mixed> the order's fields the audit log compares (see CAMPOS_PEDIDO) */
+    private function fotoParaAuditoria(Venta $venta): array
+    {
+        return [
+            'nombre_entrega' => $venta->nombre_entrega,
+            'punto_entrega' => $venta->punto_entrega,
+            'productos' => Pedidos::resumenProductos($venta->items_live),
+            'total' => (float) $venta->monto_total,
+        ];
+    }
+
+    /**
+     * Changes one product of an order from its card: its photo (a new one, another one or none), its name,
+     * and while the order waits for payment, its quantity and price.
+     */
+    public function pedidoProducto(Request $request, int $id, int $indice)
+    {
+        $venta = Venta::with(['qr', 'contactoWhatsapp'])->findOrFail($id);
+        $maximo = max(1, (int) config('chatbot.live.cantidad_maxima'));
+        $datos = $request->validate([
+            'descripcion' => 'sometimes|required|string|max:120',
+            'cantidad' => "sometimes|required|integer|min:1|max:{$maximo}",
+            'precio' => 'sometimes|required|numeric|min:0.01|max:100000',
+            'foto' => 'nullable|string|max:255',
+            'quitar_foto' => 'nullable|boolean',
+        ], [
+            'descripcion.required' => 'Escribe el nombre del producto.',
+            'descripcion.max' => 'El nombre puede tener hasta 120 letras.',
+            'cantidad.*' => "La cantidad va de 1 a {$maximo}.",
+            'precio.required' => 'Escribe el precio.',
+            'precio.numeric' => 'El precio tiene que ser un número, por ejemplo 35 o 35.50.',
+            'precio.min' => 'El precio tiene que ser mayor a 0.',
+        ]);
+
+        $totalAntes = (float) $venta->monto_total;
+        try {
+            $resultado = $this->pedidos->editarProducto($venta, $indice, $datos);
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        [$antes, $despues] = [$resultado['antes'], $resultado['despues']];
+        $url = fn ($ruta) => filled($ruta) ? Storage::disk('public')->url($ruta) : null;
+        $cambios = Auditoria::diferencias(
+            ['foto' => $url($antes['imagen']), 'descripcion' => $antes['descripcion'], 'cantidad' => $antes['cantidad'], 'precio' => $antes['precio']],
+            ['foto' => $url($despues['imagen']), 'descripcion' => $despues['descripcion'], 'cantidad' => $despues['cantidad'], 'precio' => $despues['precio']],
+            ['foto' => 'Foto', 'descripcion' => 'Nombre', 'cantidad' => 'Cantidad', 'precio' => 'Precio'],
+            ['foto' => 'imagen', 'precio' => 'dinero'],
+        );
+        $venta->refresh();
+        if ($resultado['cambio_total']) {
+            $cambios[] = ['campo' => 'Total del pedido', 'antes' => $totalAntes, 'despues' => (float) $venta->monto_total, 'formato' => 'dinero'];
+        }
+        if ($cambios === []) {
+            return response()->json(['aviso' => 'No había nada que cambiar.']);
+        }
+
+        $nombre = $antes['descripcion'] !== $despues['descripcion'] ? "«{$antes['descripcion']}» (ahora «{$despues['descripcion']}»)" : "«{$despues['descripcion']}»";
+        Auditoria::deModelo('pedido.producto_editado', 'pedido', $venta, "Editó el producto {$nombre} del pedido #{$id}.", $cambios);
+
+        $aviso = 'Producto guardado.';
+        if ($resultado['cambio_total']) {
+            $aviso .= ' El total del pedido ahora es '.$this->dinero($venta->monto_total).'.';
+            if ($venta->estado === 'pendiente' && ! $venta->id_qr) {
+                $aviso .= ' Todavía no se le envió el QR del nuevo total: envíaselo desde la tarjeta.';
+            }
+        }
+
+        return response()->json(['aviso' => $aviso]);
+    }
+
     public function pedidos(Request $request)
     {
-        [$estado, $q] = $this->filtroPedidos($request);
+        [$estado, $q, $numero] = $this->filtroPedidos($request);
 
         return Inertia::render('Admin/Whatsapp/Pedidos', [
-            'pedidos' => $this->consultaPedidos($estado, $q)
+            'pedidos' => $this->consultaPedidos($estado, $q, $numero)
                 ->with(['detallesVentas.variante.producto', 'qr', 'contactoWhatsapp', 'verificador:id,nombre'])
                 ->latest('id')
                 ->paginate(20)->withQueryString()
                 ->through(fn (Venta $v) => $this->fichaPedido($v)),
             'estado' => $estado,
             'filtro' => $q,
+            'numero' => $numero,
             'conteos' => $this->conteosPedidos(),
         ]);
     }
@@ -466,8 +621,8 @@ class WhatsappAdminController extends Controller
     /** Printable labels (US Letter, 10 per page) of the orders in the tab or search being viewed. */
     public function pedidoEtiquetas(Request $request, EtiquetasPdf $etiquetasPdf)
     {
-        [$estado, $q] = $this->filtroPedidos($request);
-        $pedidos = $this->consultaPedidos($estado, $q)
+        [$estado, $q, $numero] = $this->filtroPedidos($request);
+        $pedidos = $this->consultaPedidos($estado, $q, $numero)
             ->with('contactoWhatsapp')
             ->orderByRaw("CASE WHEN punto_entrega IS NULL OR punto_entrega = '' THEN 1 ELSE 0 END")
             ->orderBy('punto_entrega')->orderBy('id')
@@ -482,7 +637,12 @@ class WhatsappAdminController extends Controller
 
         return $etiquetasPdf->crear(
             $pedidos->map(fn (Venta $v) => $this->etiqueta($v)),
-            $q !== '' ? "Búsqueda «{$q}»" : $titulos[$estado],
+            match (true) {
+                $numero !== '' && $q !== '' => "Pedido #{$numero} · «{$q}»",
+                $numero !== '' => "Pedido #{$numero}",
+                $q !== '' => "Búsqueda «{$q}»",
+                default => $titulos[$estado],
+            },
             config('app.name'),
             now(config('chatbot.zona_horaria'))->locale('es')->isoFormat('D [de] MMMM YYYY, HH:mm'),
         )->download($nombre);
@@ -492,10 +652,14 @@ class WhatsappAdminController extends Controller
     {
         $aceptar = $request->boolean('aceptar');
         try {
-            $aviso = $this->pedidos->verificarPago(Venta::findOrFail($id), $request->user()->id, $aceptar, $request->boolean('avisar', true));
+            $venta = Venta::findOrFail($id);
+            $aviso = $this->pedidos->verificarPago($venta, $request->user()->id, $aceptar, $request->boolean('avisar', true));
         } catch (InvalidArgumentException $e) {
             return back()->withErrors(['pedido' => $e->getMessage()]);
         }
+        Auditoria::deModelo($aceptar ? 'pedido.aceptado' : 'pedido.pago_verificado', 'pedido', $venta, $aceptar
+            ? "Dio por pagado el pedido #{$id} con ".$this->dinero($venta->fresh()->monto_pagado).' de '.$this->dinero($venta->monto_total).'.'
+            : "Verificó el pago del pedido #{$id} (".$this->dinero($venta->monto_total).').');
 
         $cliente = match ($aviso) {
             'bot', 'plantilla' => 'Se le escribió al cliente que su pago está confirmado.',
@@ -523,6 +687,7 @@ class WhatsappAdminController extends Controller
         } catch (InvalidArgumentException $e) {
             return back()->withErrors(['pedido' => $e->getMessage()]);
         }
+        Auditoria::deModelo('pedido.pago_parcial', 'pedido', $venta, "Registró un pago parcial de ".$this->dinero($datos['monto'])." en el pedido #{$id}; falta ".$this->dinero($venta->fresh()->saldo).'.');
 
         $estado = "Pago parcial del pedido #{$id} guardado: llegó ".$this->dinero($datos['monto']).', falta '.$this->dinero($venta->fresh()->saldo).'.';
 
@@ -538,7 +703,13 @@ class WhatsappAdminController extends Controller
     public function pedidoNota(Request $request, int $id)
     {
         $datos = $request->validate(['nota' => 'nullable|string|max:2000']);
-        Venta::findOrFail($id)->update(['nota_interna' => filled($datos['nota'] ?? null) ? trim($datos['nota']) : null]);
+        $venta = Venta::findOrFail($id);
+        $antes = $venta->nota_interna;
+        $venta->update(['nota_interna' => filled($datos['nota'] ?? null) ? trim($datos['nota']) : null]);
+        $cambios = Auditoria::diferencias(['nota' => $antes], ['nota' => $venta->nota_interna], ['nota' => 'Nota']);
+        if ($cambios !== []) {
+            Auditoria::deModelo('pedido.nota', 'pedido', $venta, ($venta->nota_interna ? 'Guardó la nota' : 'Borró la nota')." del pedido #{$id}.", $cambios);
+        }
 
         return back()->with('status', "Nota del pedido #{$id} guardada.");
     }
@@ -558,6 +729,7 @@ class WhatsappAdminController extends Controller
         ]);
 
         $nota = $this->mensajeria->notaParaBot($contacto, trim($datos['texto']), $request->user()->id);
+        Auditoria::deModelo('chat.nota_bot', 'chat', $contacto, "Le dejó una indicación al bot en el chat de {$contacto->nombre_visible}: «".trim($datos['texto']).'»');
         $aviso = $request->boolean('responder')
             ? $this->responderPorNota($contacto)
             : 'Indicación guardada. El bot la tendrá en cuenta la próxima vez que responda este chat.';
@@ -657,6 +829,7 @@ class WhatsappAdminController extends Controller
         if ($venta) {
             $this->pedidos->enviarQr($venta, $qr, 'humano', $idAdmin);
             $mensaje = $contacto->mensajes()->where('direccion', 'saliente')->latest('id')->first();
+            Auditoria::deModelo('pedido.qr_enviado', 'pedido', $venta, "Envió desde el chat el QR ".($this->pedidos->esMontoLibre($qr) ? 'de monto libre' : 'de '.$this->dinero($qr->monto))." del pedido #{$venta->id}.");
         } else {
             $mensaje = $this->mensajeria->enviarImagen($contacto, $qr->url_imagen,
                 'Caserita, te envío el QR para el pago. Cuando pagues, mándanos la captura del comprobante por aquí, por favor, para que lo revisemos y preparemos tu pedido. ¡Gracias!', 'humano', $idAdmin);
@@ -721,6 +894,7 @@ class WhatsappAdminController extends Controller
         } catch (InvalidArgumentException $e) {
             return response()->json(['error' => $e->getMessage()], 422);
         }
+        Auditoria::deModelo('pedido.creado', 'pedido', $venta, "Creó el pedido #{$venta->id} para {$contacto->nombre_visible} por ".$this->dinero($venta->monto_total).': '.Pedidos::resumenProductos($venta->items_live).'.');
 
         $aviso = "Pedido #{$venta->id} creado por ".$this->dinero($venta->monto_total).'.';
         if ($this->pedidos->usarQrDelChat($venta)) {
@@ -739,6 +913,7 @@ class WhatsappAdminController extends Controller
     {
         $venta = Venta::with(['qr', 'contactoWhatsapp'])->findOrFail($id);
         $datos = $this->validarPedido($request, false);
+        $antes = $this->fotoParaAuditoria($venta);
 
         try {
             $cambioTotal = $this->pedidos->editarPedido($venta, isset($datos['productos']) ? $this->productosDe($datos) : null,
@@ -748,6 +923,10 @@ class WhatsappAdminController extends Controller
         }
 
         $venta->refresh();
+        $cambios = Auditoria::diferencias($antes, $this->fotoParaAuditoria($venta), self::CAMPOS_PEDIDO, ['total' => 'dinero']);
+        if ($cambios !== []) {
+            Auditoria::deModelo('pedido.editado', 'pedido', $venta, "Editó el pedido #{$id}.", $cambios);
+        }
         $aviso = "Pedido #{$id} guardado".($cambioTotal ? ': ahora el total es '.$this->dinero($venta->monto_total) : '').'.';
         if ($cambioTotal && $venta->estado === 'pendiente') {
             $aviso .= $request->boolean('enviar_qr')
@@ -761,7 +940,13 @@ class WhatsappAdminController extends Controller
     /** The order the bot could not register is dismissed. */
     public function descartarPedidoPorRevisar(int $id)
     {
-        WhatsappContacto::findOrFail($id)->update(['pedido_por_revisar' => null]);
+        $contacto = WhatsappContacto::findOrFail($id);
+        $porRevisar = $contacto->pedido_por_revisar;
+        $contacto->update(['pedido_por_revisar' => null]);
+        if ($porRevisar) {
+            Auditoria::deModelo('chat.pedido_descartado', 'chat', $contacto, "Descartó el pedido que el bot dejó por revisar en el chat de {$contacto->nombre_visible}: "
+                .Pedidos::resumenProductos($porRevisar['productos'] ?? []).'.');
+        }
 
         return response()->json(['ok' => true]);
     }
@@ -861,6 +1046,9 @@ class WhatsappAdminController extends Controller
         } catch (InvalidArgumentException $e) {
             return back()->withErrors(['pedido' => $e->getMessage()]);
         }
+        if ($resultado !== 'cerrada') {
+            Auditoria::deModelo('pedido.pedir_resto', 'pedido', $venta, "Pidió al bot que le cobre el resto (".$this->dinero($venta->saldo).") del pedido #{$venta->id}.");
+        }
 
         $antes = $antes !== '' ? $antes.' ' : '';
 
@@ -871,7 +1059,7 @@ class WhatsappAdminController extends Controller
         };
     }
 
-    /** @return array{0: string, 1: string} the tab and the search text */
+    /** @return array{0: string, 1: string, 2: string} the tab, the name searched and the order number searched (digits only) */
     private function filtroPedidos(Request $request): array
     {
         $estado = $request->string('estado', 'por_cobrar')->toString();
@@ -880,32 +1068,28 @@ class WhatsappAdminController extends Controller
             $estado = 'por_cobrar';
         }
 
-        return [$estado, trim($request->string('q')->toString())];
+        return [$estado, trim($request->string('q')->toString()), preg_replace('/\D/', '', $request->string('pedido')->toString())];
     }
 
-    /** WhatsApp orders of a tab; a search looks in every tab, by order number, name, number or pickup point. */
-    private function consultaPedidos(string $estado, string $q)
+    /**
+     * WhatsApp orders of a tab. A search looks in every tab: the order number finds that exact order,
+     * and the name looks only at names (WhatsApp profile, contact and the name given for the delivery).
+     */
+    private function consultaPedidos(string $estado, string $q, string $numero = '')
     {
         $consulta = Venta::query()->where('origen', 'whatsapp');
 
-        if ($q !== '') {
-            $texto = ltrim($q, '#');
-            $digitos = preg_replace('/\D/', '', $texto);
+        if ($numero !== '' || $q !== '') {
+            if ($numero !== '') {
+                $consulta->whereKey((int) $numero);
+            }
+            if ($q !== '') {
+                $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $q).'%';
+                $consulta->where(fn ($w) => $w->where('nombre_entrega', 'like', $like)
+                    ->orWhereHas('contactoWhatsapp', fn ($c) => $c->where('nombre', 'like', $like)->orWhere('nombre_perfil', 'like', $like)));
+            }
 
-            return $consulta->where(function ($w) use ($texto, $digitos) {
-                if ($digitos !== '' && $digitos === preg_replace('/\s/', '', $texto)) {
-                    $w->orWhere('id', (int) $digitos);
-                    if (strlen($digitos) >= 3) {
-                        $w->orWhereHas('contactoWhatsapp', fn ($c) => $c->where('wa_id', 'like', "%{$digitos}%"));
-                    }
-                }
-                $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $texto).'%';
-                $w->orWhere('nombre_entrega', 'like', $like)
-                    ->orWhere('punto_entrega', 'like', $like)
-                    ->orWhere('nota_interna', 'like', $like)
-                    ->orWhere('observaciones', 'like', $like)
-                    ->orWhereHas('contactoWhatsapp', fn ($c) => $c->where('nombre', 'like', $like)->orWhere('nombre_perfil', 'like', $like));
-            });
+            return $consulta;
         }
 
         return match ($estado) {
@@ -967,10 +1151,12 @@ class WhatsappAdminController extends Controller
     public function pedidoCancelar(int $id)
     {
         try {
-            $this->pedidos->cancelar(Venta::findOrFail($id));
+            $venta = Venta::findOrFail($id);
+            $this->pedidos->cancelar($venta);
         } catch (InvalidArgumentException $e) {
             return back()->withErrors(['pedido' => $e->getMessage()]);
         }
+        Auditoria::deModelo('pedido.cancelado', 'pedido', $venta, "Canceló el pedido #{$id} (".$this->dinero($venta->monto_total).').');
 
         return back()->with('status', "Pedido #{$id} cancelado.");
     }
@@ -984,6 +1170,9 @@ class WhatsappAdminController extends Controller
         }
 
         $venta->update(['entregado_at' => $venta->entregado_at ? null : now()]);
+        Auditoria::deModelo($venta->entregado_at ? 'pedido.entregado' : 'pedido.entrega_deshecha', 'pedido', $venta, $venta->entregado_at
+            ? "Marcó como entregado el pedido #{$id}."
+            : "Deshizo la entrega del pedido #{$id}: vuelve a estar por entregar.");
 
         return back()->with('status', $venta->entregado_at ? "Pedido #{$id} entregado." : "El pedido #{$id} vuelve a estar por entregar.");
     }
@@ -1015,6 +1204,7 @@ class WhatsappAdminController extends Controller
         }
 
         $enviado = $this->pedidos->enviarQr($venta, $qr, 'humano', $request->user()->id);
+        Auditoria::deModelo('pedido.qr_enviado', 'pedido', $venta, ($enviado ? 'Envió' : 'Asignó (WhatsApp no lo envió)')." el QR ".($this->pedidos->esMontoLibre($qr) ? 'de monto libre' : 'de '.$this->dinero($qr->monto))." del pedido #{$venta->id}.");
 
         return $enviado
             ? back()->with('status', "QR enviado al cliente del pedido #{$venta->id}.")
@@ -1043,12 +1233,13 @@ class WhatsappAdminController extends Controller
         ], ['imagen.mimes' => 'Sube el QR como JPG o PNG: WhatsApp no envía imágenes WebP.']);
 
         // An open-amount QR (amount 0): the customer types the amount, so it serves every order.
-        QrCobro::create([
+        $qr = QrCobro::create([
             'monto' => $libre ? 0 : round((float) $datos['monto'], 2),
             'url_imagen' => $this->guardarQr($datos['imagen']),
             'descripcion' => $datos['descripcion'] ?? null,
             'reutilizable' => $libre || $request->boolean('reutilizable'),
         ]);
+        Auditoria::deModelo('qr.creado', 'qr', $qr, 'Subió un QR '.($libre ? 'de monto libre' : 'de '.$this->dinero($qr->monto)).($qr->descripcion ? " ({$qr->descripcion})" : '').'.');
 
         return back()->with('status', 'QR guardado.');
     }
@@ -1063,6 +1254,7 @@ class WhatsappAdminController extends Controller
         Venta::where('id_qr', $qr->id)->update(['id_qr' => null]);
         Storage::disk('public')->delete($qr->url_imagen);
         $qr->delete();
+        Auditoria::deModelo('qr.eliminado', 'qr', $qr, 'Eliminó el QR #'.$qr->id.' '.($this->pedidos->esMontoLibre($qr) ? 'de monto libre' : 'de '.$this->dinero($qr->monto)).'.');
 
         return back()->with('status', 'QR eliminado.');
     }
@@ -1106,7 +1298,15 @@ class WhatsappAdminController extends Controller
         $reglas['chatbot_local_modelo'] = ['nullable', 'max:100', 'regex:/^[\w.\-:\/]+$/'];
 
         $datos = $request->validate($reglas);
-        Ajuste::guardar(collect($datos)->map(fn ($v) => (string) ($v ?? ''))->all());
+        $nuevos = collect($datos)->map(fn ($v) => (string) ($v ?? ''))->all();
+        $guardados = Ajustes::todos();
+        $antes = collect($nuevos)->mapWithKeys(fn ($v, $clave) => [$clave => $guardados[$clave] ?? ''])->all();
+        Ajuste::guardar($nuevos);
+        $etiquetas = collect($nuevos)->keys()->mapWithKeys(fn ($clave) => [$clave => self::ETIQUETAS_AJUSTES[$clave] ?? $clave])->all();
+        $cambios = Auditoria::diferencias($antes, $nuevos, $etiquetas);
+        if ($cambios !== []) {
+            Auditoria::registrar('ajustes.guardados', 'ajustes', null, 'Cambió la información del bot: '.collect($cambios)->pluck('campo')->implode(', ').'.', $cambios);
+        }
 
         return back()->with('status', 'Información del asistente guardada.');
     }
@@ -1153,6 +1353,7 @@ class WhatsappAdminController extends Controller
                 'pedidos_pendientes' => $c->pedidos_pendientes,
                 'archivado' => $c->archivado_at !== null,
                 'fijado' => $c->fijado_at !== null,
+                'cerrado' => $c->cerrado_at !== null,
                 'ultimo' => $ultimo ? [
                     'texto' => $this->vistaPrevia($ultimo),
                     'direccion' => $ultimo->direccion,
@@ -1290,7 +1491,7 @@ class WhatsappAdminController extends Controller
 
         return [
             'contacto' => $fresco->only(['id', 'wa_id', 'nombre', 'nombre_perfil', 'notas', 'modo', 'aprobacion', 'motivo_humano', 'nombre_visible', 'ventana_abierta', 'ultimo_entrante_at', 'pedido_por_revisar'])
-                + ['archivado' => $fresco->archivado_at !== null, 'fijado' => $fresco->fijado_at !== null, 'total_mensajes' => $contacto->mensajes()->count()],
+                + ['archivado' => $fresco->archivado_at !== null, 'fijado' => $fresco->fijado_at !== null, 'cerrado' => $fresco->cerrado_at !== null, 'total_mensajes' => $contacto->mensajes()->count()],
             // Why the bot would not answer this chat on its own right now (null: it would).
             'pausa_bot' => $this->control->motivoParaNoResponder($fresco),
             'mensajes' => $mensajes->map(fn ($m) => $this->fichaMensaje($m))->values()->all(),

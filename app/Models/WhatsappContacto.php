@@ -10,7 +10,7 @@ class WhatsappContacto extends Model
 
     protected $fillable = [
         'wa_id', 'nombre_perfil', 'nombre', 'notas', 'id_cliente', 'modo', 'aprobacion', 'motivo_humano', 'respondido_hasta',
-        'ultimo_entrante_at', 'ultimo_mensaje_at', 'no_leidos', 'archivado_at', 'fijado_at', 'pedido_por_revisar',
+        'ultimo_entrante_at', 'ultimo_mensaje_at', 'no_leidos', 'archivado_at', 'fijado_at', 'cerrado_at', 'pedido_por_revisar',
         'entrega_pendiente',
     ];
 
@@ -19,6 +19,7 @@ class WhatsappContacto extends Model
         'ultimo_mensaje_at' => 'datetime',
         'archivado_at' => 'datetime',
         'fijado_at' => 'datetime',
+        'cerrado_at' => 'datetime',
         'pedido_por_revisar' => 'array',
         'entrega_pendiente' => 'array',
     ];

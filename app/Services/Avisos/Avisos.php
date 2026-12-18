@@ -36,7 +36,7 @@ class Avisos
         $this->enviar([
             'titulo' => "Comprobante del pedido #{$venta->id}",
             'texto' => "{$nombre} envió el comprobante de ".config('chatbot.moneda').' '.number_format((float) $venta->saldo, 2).'. Revisa el pago.',
-            'url' => '/admin/whatsapp/pedidos?q=%23'.$venta->id,
+            'url' => '/admin/whatsapp/pedidos?pedido='.$venta->id,
             'etiqueta' => 'pedido-'.$venta->id,
         ]);
     }
