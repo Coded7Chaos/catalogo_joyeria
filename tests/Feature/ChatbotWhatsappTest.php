@@ -825,6 +825,39 @@ class ChatbotWhatsappTest extends TestCase
         $this->assertCount(1, $this->enviosWhatsapp());
     }
 
+    public function test_a_closed_chat_gets_no_notice_until_the_customer_writes_again(): void
+    {
+        $venta = $this->pedidoPagado('2026-12-15 15:00');
+        $contacto = $venta->contactoWhatsapp;
+        $admin = $this->admin();
+
+        $this->travelTo($this->laPaz('2026-12-15 16:00'));
+        $contacto->update(['ultimo_mensaje_at' => now()]); // so it shows in the chat list
+        $this->actingAs($admin)->post("/admin/whatsapp/chats/{$contacto->id}/cerrar", ['cerrado' => true])->assertSessionHasNoErrors();
+        $this->assertNotNull($contacto->fresh()->cerrado_at);
+        $this->actingAs($admin)->get("/admin/whatsapp?c={$contacto->id}")->assertOk()
+            ->assertInertia(fn ($pagina) => $pagina->where('seleccionado.contacto.cerrado', true)->where('contactos.0.cerrado', true));
+
+        $this->travelTo($this->laPaz('2026-12-16 11:02'));
+        $this->artisan('chatbot:avisos')->assertSuccessful();
+        $this->assertSame([], $this->enviosWhatsapp());
+        $this->assertSame(0, $venta->fresh()->avisos_ventana);
+
+        // She writes again: a new conversation, so the chat opens by itself and the notice is back.
+        $this->travelTo($this->laPaz('2026-12-16 12:00'));
+        $this->webhook([$this->texto('Hola, ¿ya está mi pedido?', 'wamid.nuevo')])->assertOk();
+        $this->assertNull($contacto->fresh()->cerrado_at);
+
+        $this->travelTo($this->laPaz('2026-12-17 08:10'));
+        $this->artisan('chatbot:avisos');
+        $this->assertSame(1, $venta->fresh()->avisos_ventana);
+
+        // The team can also open it again by hand.
+        $contacto->update(['cerrado_at' => now()]);
+        $this->actingAs($admin)->post("/admin/whatsapp/chats/{$contacto->id}/cerrar", ['cerrado' => false]);
+        $this->assertNull($contacto->fresh()->cerrado_at);
+    }
+
     public function test_the_notice_never_goes_out_at_night(): void
     {
         $avisos = app(AvisoVentana::class);

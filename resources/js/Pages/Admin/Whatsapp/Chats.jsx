@@ -121,9 +121,10 @@ export default function Chats({ contactos: iniciales, resultados: resultadosInic
     const dondeEstoy = { q: filtro || undefined, vista: vista !== 'todos' ? vista : undefined, c: seleccionadoId };
     const mantener = { preserveScroll: true, preserveState: true };
 
-    /** Options of a chat, in the list and in the open chat's menu. */
-    const acciones = (c) => [
+    /** Options of a chat, in the list and in the open chat's menu (the open chat shows "Cerrar chat" on its own). */
+    const acciones = (c, enConversacion = false) => [
         { texto: c.fijado ? 'Dejar de fijar' : 'Fijar arriba', icono: 'fijar', alHacer: () => router.post(`/admin/whatsapp/chats/${c.id}/fijar`, { fijado: !c.fijado }, mantener), oculto: c.archivado },
+        { texto: c.cerrado ? 'Reabrir chat' : 'Cerrar chat', icono: c.cerrado ? 'rotar' : 'listo', alHacer: () => router.post(`/admin/whatsapp/chats/${c.id}/cerrar`, { cerrado: !c.cerrado }, mantener), oculto: enConversacion },
         { texto: c.archivado ? 'Sacar de archivados' : 'Archivar chat', icono: 'archivar', alHacer: () => router.post(`/admin/whatsapp/chats/${c.id}/archivar`, { archivado: !c.archivado }, mantener) },
         { texto: 'Marcar como no leído', icono: 'noLeido', alHacer: () => router.post(`/admin/whatsapp/chats/${c.id}/no-leido`, dondeEstoy, mantener) },
         { texto: 'Editar contacto y notas', icono: 'persona', alHacer: () => router.visit(`/admin/whatsapp/contactos?q=${c.wa_id}`) },
