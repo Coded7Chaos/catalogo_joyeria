@@ -8,6 +8,7 @@ use App\Models\Categoria;
 use App\Models\Producto;
 use App\Models\Tag;
 use App\Models\Variante;
+use App\Support\ImagenOptimizada;
 use App\Support\Seo;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -261,6 +262,12 @@ class CatalogoController extends Controller
             ->latest()
             ->paginate(self::POR_PAGINA)
             ->withQueryString();
+
+        // Shape of each cover photo: the board needs it to fit the photos together without gaps.
+        $productos->each(fn ($p) => $p->setAttribute(
+            'foto_proporcion',
+            ImagenOptimizada::proporcion($p->variantes->pluck('url_foto')->filter()->first()),
+        ));
 
         return [
             'productos' => $productos,

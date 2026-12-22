@@ -41,7 +41,7 @@ export default function AdminLayout({ children, title = 'Admin', active = '' }) 
                                 <Link
                                     key={item.key}
                                     href={item.key === 'whatsapp' ? vistaRecordada('chats', item.href) : item.href}
-                                    className={`rounded-full px-3.5 py-1.5 text-[12px] uppercase tracking-[0.12em] transition-colors ${
+                                    className={`rounded-full px-2.5 py-1.5 text-[11px] uppercase tracking-[0.08em] transition-colors 2xl:px-3.5 2xl:text-[12px] 2xl:tracking-[0.12em] ${
                                         active === item.key ? 'bg-white text-vino' : 'text-white/70 hover:bg-white/10 hover:text-white'
                                     }`}
                                 >

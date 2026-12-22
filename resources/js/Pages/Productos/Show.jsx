@@ -36,6 +36,12 @@ const fotosDe = (v) => {
     return fotos.length ? fotos : v?.url_foto ? [{ url: v.url_foto, alt: null }] : [];
 };
 
+/** With more photos than this, the dots over the photo become a counter ("3 / 20"). */
+const MAX_PUNTOS = 14;
+
+/** Thumbnails in one row up to 5 photos and in two rows up to 14; past that, more rows of 7. */
+const miniaturasPorFila = (n) => Math.min(7, Math.max(5, Math.ceil(n / 2)));
+
 /** {atributoId: valorId} of a variant. */
 const seleccionDe = (v) => Object.fromEntries((v?.valores ?? []).map((val) => [val.id_atributo, val.id]));
 
@@ -155,25 +161,35 @@ export default function Show({ producto, ruta = [], relacionados, seo }) {
                                     >
                                         <ChevronRight />
                                     </button>
-                                    <div className="absolute bottom-5 left-1/2 flex -translate-x-1/2 gap-2">
-                                        {fotos.map((f, i) => (
-                                            <span
-                                                key={f.url}
-                                                className={`h-2 rounded-full transition-all ${i === fotoIndex ? 'w-6 bg-white' : 'w-2 bg-white/50'}`}
-                                            />
-                                        ))}
-                                    </div>
+                                    {fotos.length <= MAX_PUNTOS ? (
+                                        <div className="absolute inset-x-4 bottom-5 flex justify-center gap-2">
+                                            {fotos.map((f, i) => (
+                                                <span
+                                                    key={f.url}
+                                                    className={`h-2 rounded-full transition-all ${i === fotoIndex ? 'w-6 bg-white' : 'w-2 bg-white/50'}`}
+                                                />
+                                            ))}
+                                        </div>
+                                    ) : (
+                                        <span className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-tinta/60 px-3 py-1 text-xs text-white">
+                                            {fotoIndex + 1} / {fotos.length}
+                                        </span>
+                                    )}
                                 </>
                             )}
                         </div>
+                        {/* Every thumbnail is in view, in as many rows as needed: a strip to scroll goes unnoticed. */}
                         {fotos.length > 1 && (
-                            <div className="no-scrollbar mt-4 flex gap-3 overflow-x-auto">
+                            <div
+                                className="mt-4 grid gap-2 sm:gap-3"
+                                style={{ gridTemplateColumns: `repeat(${miniaturasPorFila(fotos.length)}, minmax(0, 4rem))` }}
+                            >
                                 {fotos.map((f, i) => (
                                     <button
                                         key={f.url}
                                         onClick={() => setFotoIndex(i)}
                                         aria-label={`Ver foto ${i + 1}`}
-                                        className={`relative h-20 w-16 shrink-0 overflow-hidden rounded-[14px] bg-rosa ring-2 transition ${
+                                        className={`relative aspect-[4/5] overflow-hidden rounded-[10px] bg-rosa ring-2 transition sm:rounded-[14px] ${
                                             i === fotoIndex ? 'ring-vino' : 'ring-transparent hover:ring-vino/30'
                                         }`}
                                     >
@@ -273,14 +289,14 @@ export default function Show({ producto, ruta = [], relacionados, seo }) {
                         <div className="mt-8">
                             <p className="font-display text-[22px] leading-tight">¿Te interesa esta pieza?</p>
                             <p className="mt-1 text-sm text-tinta/60">Escríbenos por WhatsApp y te ayudamos.</p>
-                            <div className="mt-4 flex gap-3">
+                            <div className="mt-4 flex gap-2 sm:gap-3">
                                 {contacto.whatsapp.map((numero) => (
                                     <a
                                         key={numero}
                                         href={whatsappUrl(numero, mensaje)}
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        className="inline-flex h-[52px] flex-1 items-center justify-center gap-2 rounded-full bg-vino px-5 text-[15px] font-medium text-white transition-colors hover:bg-vino-deep"
+                                        className="inline-flex h-[52px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full bg-vino px-2 text-sm min-[360px]:gap-2 min-[360px]:text-[15px] font-medium text-white transition-colors hover:bg-vino-deep"
                                     >
                                         <WhatsAppIcon width={18} height={18} />
                                         {numero}

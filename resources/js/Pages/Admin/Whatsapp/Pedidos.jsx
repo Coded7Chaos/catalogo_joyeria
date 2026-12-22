@@ -126,7 +126,7 @@ function Nota({ p }) {
     return p.nota ? (
         <button onClick={() => setEditando(true)} className="mt-4 flex w-full items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-left text-sm text-amber-900 hover:bg-amber-100/70">
             <span aria-hidden="true">📝</span>
-            <span className="flex-1 whitespace-pre-line">{p.nota}</span>
+            <span className="min-w-0 flex-1 whitespace-pre-line">{p.nota}</span>
             <span className="text-xs text-amber-700 underline">Editar</span>
         </button>
     ) : (
@@ -330,7 +330,7 @@ function Pedido({ p, alAviso, buscando }) {
                     <ul className="text-sm">
                         {p.productos.map((d, i) => (
                             <li key={i} className="flex justify-between gap-3 border-b border-joya-border/60 py-1.5">
-                                <span>
+                                <span className="min-w-0">
                                     {d.cantidad} × {d.nombre} {d.sku && <span className="text-xs text-joya-gray">({d.sku})</span>}
                                 </span>
                                 <span>{dinero(d.subtotal)}</span>
