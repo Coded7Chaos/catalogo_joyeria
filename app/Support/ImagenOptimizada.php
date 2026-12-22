@@ -32,6 +32,29 @@ class ImagenOptimizada
         return '/storage/'.$path;
     }
 
+    /**
+     * Height ÷ width of a photo as the browser shows it, so the store can lay out the
+     * catalogue before the photos load. Null for external or missing files.
+     */
+    public static function proporcion(?string $url): ?float
+    {
+        if (! $url || ! Str::startsWith($url, '/storage/')) {
+            return null;
+        }
+
+        $ruta = Storage::disk('public')->path(Str::after($url, '/storage/'));
+        $info = is_file($ruta) ? @getimagesize($ruta) : false;
+        if (! $info || ! $info[0] || ! $info[1]) {
+            return null;
+        }
+
+        // Phone photos kept as they came may be stored lying down, with a note to turn them.
+        $girada = $info[2] === IMAGETYPE_JPEG && function_exists('exif_read_data')
+            && (int) (@exif_read_data($ruta)['Orientation'] ?? 1) >= 5;
+
+        return round($girada ? $info[0] / $info[1] : $info[1] / $info[0], 4);
+    }
+
     /** WebP bytes, or null when it can't be converted (no GD, GIF, unreadable file). */
     public static function webp(string $ruta, int $max = 1600, int $calidad = 80): ?string
     {

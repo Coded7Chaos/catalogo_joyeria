@@ -1,47 +1,50 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { armarMosaico } from '@/lib/mosaico';
 
-/** Pack natural-height photos into a shared grid; featured pieces use two columns. */
-export default function ProductMosaic({ items, children }) {
+/** Board of photos (one or two columns wide) and phrases, fitted together without gaps. */
+export default function ProductMosaic({ items, frasesLibres = 0, children }) {
     const ref = useRef(null);
+    const [medidas, setMedidas] = useState(null);
+    // Shape of the photos the server couldn't measure (external links), known once they load.
+    const [cargadas, setCargadas] = useState({});
 
     useLayoutEffect(() => {
         const grid = ref.current;
-        let frame;
-        const measure = () => {
-            const gap = parseFloat(getComputedStyle(grid).columnGap) || 0;
-            for (const cell of grid.children) {
-                const content = cell.firstElementChild;
-                const image = content.querySelector('img');
-                // Reserve space until lazy photos arrive, rather than collapsing their cells.
-                const pending = image && !image.complete;
-                const height = pending ? Math.max(content.getBoundingClientRect().height, cell.clientWidth) : content.getBoundingClientRect().height;
-                // Round inside the gutter so fractional widths do not strand a filler tile.
-                const span = `span ${Math.max(1, Math.floor(height + gap))}`;
-                if (cell.style.gridRowEnd !== span) cell.style.gridRowEnd = span;
-            }
+        const medir = () => {
+            const estilo = getComputedStyle(grid);
+            // Not gridTemplateColumns: when a phone is turned upright it still counts the tiles of the
+            // third column, placed for the previous width.
+            const columnas = parseInt(estilo.getPropertyValue('--columnas'), 10) || 2;
+            const gap = parseFloat(estilo.columnGap) || 0;
+            const ancho = grid.clientWidth;
+            setMedidas((m) => (m && m.columnas === columnas && m.gap === gap && m.ancho === ancho ? m : { columnas, gap, ancho }));
         };
-        const schedule = () => {
-            cancelAnimationFrame(frame);
-            frame = requestAnimationFrame(measure);
-        };
-        const observer = new ResizeObserver(schedule);
+        medir();
+        const observer = new ResizeObserver(medir);
         observer.observe(grid);
-        for (const cell of grid.children) observer.observe(cell.firstElementChild);
-        grid.addEventListener('load', schedule, true);
-        grid.addEventListener('error', schedule, true);
-        measure();
-        return () => {
-            observer.disconnect();
-            cancelAnimationFrame(frame);
-            grid.removeEventListener('load', schedule, true);
-            grid.removeEventListener('error', schedule, true);
-        };
-    }, [items]);
+        return () => observer.disconnect();
+    }, []);
+
+    const piezas = useMemo(() => {
+        if (!medidas) return [];
+        const conocidas = items.map((it) => (it.proporcion ? it : { ...it, proporcion: cargadas[it.key] }));
+        return armarMosaico(conocidas, { ...medidas, frasesLibres });
+    }, [items, medidas, cargadas, frasesLibres]);
+
+    const alCargar = useCallback((item, { target }) => {
+        if (item.proporcion || !target.naturalWidth) return;
+        setCargadas((c) => ({ ...c, [item.key]: target.naturalHeight / target.naturalWidth }));
+    }, []);
 
     return (
         <div ref={ref} className="product-mosaic mt-8">
-            {items.map((item) => (
-                <div key={item.key} className={item.featured || item.wide ? 'min-w-0 col-span-2' : 'min-w-0'}>
+            {piezas.map(({ item, columna, columnas, y, alto }) => (
+                <div
+                    key={item.key}
+                    className="min-w-0"
+                    style={{ gridColumn: `${columna + 1} / span ${columnas}`, gridRow: `${y + 1} / span ${alto}` }}
+                    onLoad={(e) => alCargar(item, e)}
+                >
                     {children(item)}
                 </div>
             ))}

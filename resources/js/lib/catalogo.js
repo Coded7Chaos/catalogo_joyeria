@@ -67,10 +67,13 @@ export const findCategoria = (categorias, nombre) =>
 
 /** Tarjetas editoriales del tablero y la posición que ocupan, como en el frame de Figma. */
 export const editorialTiles = [
-    { id: 'good', kind: 'good-things', ratio: '2 / 3', at: 2 },
-    { id: 'temporada', kind: 'temporada', ratio: '2 / 1', wide: true, at: 5 },
-    { id: 'soy', kind: 'soy-prioridad', ratio: '2 / 1', at: 8 },
+    { id: 'good', kind: 'good-things', proporcion: 3 / 2, at: 2 },
+    { id: 'temporada', kind: 'temporada', proporcion: 1, proporcionDoble: 1 / 2, doble: true, at: 5 },
+    { id: 'soy', kind: 'soy-prioridad', proporcion: 1 / 2, at: 8 },
 ];
+
+/** Frases cortas que ocupan un espacio que quedaría vacío en el tablero (textos en BoardTile). */
+export const frasesRelleno = ['soy-prioridad', 'a-tu-manera', 'consentirte', 'mejor-accesorio'];
 
 export const formatPrice = (n) => `Bs. ${Number(n).toFixed(2)}`;
 

@@ -21,20 +21,35 @@
     }
 }
 
-/* Natural image heights, two photo scales, and a consistent gutter at every breakpoint. */
+/* Two photo scales and a consistent gutter at every breakpoint. ProductMosaic reads the columns
+   and the gutter from here and lib/mosaico.js places every tile, in rows of 1px, so that no gap is left. */
 .product-mosaic {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    --columnas: 2;
+    grid-template-columns: repeat(var(--columnas), minmax(0, 1fr));
     grid-auto-rows: 1px;
-    grid-auto-flow: row dense;
     column-gap: 12px;
-    align-items: start;
 }
 @media (min-width: 768px) {
-    .product-mosaic { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 16px; }
+    .product-mosaic { --columnas: 3; column-gap: 16px; }
 }
 @media (min-width: 1024px) {
-    .product-mosaic { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .product-mosaic { --columnas: 4; }
+}
+
+/* Phrases of the board: the text shrinks when the spot is short, so it is never cut off.
+   (Older browsers without container units keep the first font-size.) */
+.frase { container-type: size; }
+.frase-texto {
+    font-size: clamp(25px, 3vw, 44px);
+    font-size: min(clamp(25px, 3vw, 44px), 23cqh);
+}
+.frase-corta .frase-texto {
+    font-size: clamp(20px, 2.5vw, 36px);
+    font-size: min(clamp(20px, 2.5vw, 36px), 46cqh);
+}
+@container (max-height: 164px) {
+    .frase-adorno { display: none; }
 }
 
 /* Scrollbar elegante */

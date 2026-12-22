@@ -18,20 +18,20 @@ export function ProductTile({ producto, categoria, active, saved, canHover, onAc
 
     return (
         <article
-            className="group relative inline-block w-full break-inside-avoid overflow-hidden rounded-[18px] bg-rosa-deep align-top"
+            className="group relative h-full w-full overflow-hidden rounded-[18px] bg-rosa-deep"
         >
             <Link
                 href={productoUrl(producto)}
                 onClick={handleClick}
                 aria-label={`${producto.nombre}, ${precio}`}
-                className="relative block outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vino"
+                className="relative block h-full outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vino"
             >
                 <StoreImage
                     src={fotoDe(producto)}
                     alt={producto.nombre}
                     loading="lazy"
                     decoding="async"
-                    natural
+                    className="h-full w-full object-cover"
                 />
 
                 {tag && (
@@ -95,19 +95,26 @@ export function ProductTile({ producto, categoria, active, saved, canHover, onAc
     );
 }
 
-export function EditorialTile({ kind, ratio }) {
-    const wide = kind === 'temporada';
-    const compact = kind === 'soy-prioridad';
-    const colors = kind === 'good-things' ? 'bg-champan text-vino-deep' : wide ? 'bg-vino text-white' : 'bg-marino text-white';
+const frases = {
+    'good-things': { color: 'bg-champan text-vino-deep', texto: <>Pequeños detalles,<br /><em>grandes sonrisas.</em></> },
+    temporada: { color: 'bg-vino text-white', texto: <>Un poquito de color.<br /><em>Mucho de ti.</em></> },
+    'soy-prioridad': { corta: true, color: 'bg-marino text-white', texto: <>Qué bonito<br />es <em>elegirte.</em></> },
+    'a-tu-manera': { corta: true, color: 'bg-champan text-vino-deep', texto: <>Brilla<br /><em>a tu manera.</em></> },
+    consentirte: { corta: true, color: 'bg-vino text-white', texto: <>Hoy te toca<br /><em>consentirte.</em></> },
+    'mejor-accesorio': { corta: true, color: 'bg-marino text-white', texto: <>Eres tu mejor<br /><em>accesorio.</em></> },
+};
+
+/** Phrase on a plain color. It takes the size of its spot; the text adapts (see .frase in app.css). */
+export function EditorialTile({ kind }) {
+    const { corta, color, texto } = frases[kind];
     return (
         <div
-            className={`relative flex w-full flex-col justify-center overflow-hidden rounded-[18px] ${compact ? 'p-3 sm:p-5' : 'p-5 sm:p-7'} ${colors}`}
-            style={{ aspectRatio: ratio }}
+            className={`frase relative flex h-full w-full flex-col justify-center overflow-hidden rounded-[18px] ${
+                corta ? 'frase-corta px-3 py-2 sm:px-5 sm:py-3' : 'p-5 sm:p-7'
+            } ${color}`}
         >
-            <span aria-hidden="true" className={`mb-5 font-display text-3xl opacity-50 ${compact ? 'hidden' : wide ? 'hidden sm:block' : ''}`}>✶</span>
-            <p className={`font-display leading-[1.08] ${compact ? 'text-[clamp(20px,2.5vw,36px)]' : 'text-[clamp(25px,3vw,44px)]'}`}>
-                {kind === 'good-things' ? <>Pequeños detalles,<br /><em>grandes sonrisas.</em></> : wide ? <>Un poquito de color.<br /><em>Mucho de ti.</em></> : <>Qué bonito<br />es <em>elegirte.</em></>}
-            </p>
+            <span aria-hidden="true" className="frase-adorno mb-5 font-display text-3xl opacity-50">✶</span>
+            <p className="frase-texto font-display leading-[1.08]">{texto}</p>
         </div>
     );
 }

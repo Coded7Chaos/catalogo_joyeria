@@ -4,7 +4,7 @@ import { EditorialTile, ProductTile } from './BoardTile';
 import ProductMosaic from './ProductMosaic';
 import Pagination from './Pagination';
 import { CloseIcon, FilterIcon, SearchIcon } from './Icons';
-import { aplanarCategorias, categoriaUrl, editorialTiles } from '@/lib/catalogo';
+import { aplanarCategorias, categoriaUrl, editorialTiles, frasesRelleno } from '@/lib/catalogo';
 
 const toggle = (arr, id) => (arr.includes(id) ? arr.filter((x) => x !== id) : [...arr, id]);
 
@@ -183,16 +183,18 @@ export default function CatalogoTablero({
     const items = useMemo(() => {
         const promotion = productos.data.find((p) => p.tags?.some((tag) => tag.descripcion.toUpperCase() === 'DESCUENTO'));
         const list = productos.data.map((p, i) => ({
-            type: 'product', key: `p${p.id}`, producto: p,
-            featured: productos.data.length >= 4 && (i % 8 === 0 || (promotion ? p.id === promotion.id : i % 8 === 3)),
+            key: `p${p.id}`, producto: p, proporcion: p.foto_proporcion,
+            doble: productos.data.length >= 4 && (i % 8 === 0 || (promotion ? p.id === promotion.id : i % 8 === 3)),
         }));
         if (showEditorial && !hasActiveFilters && productos.current_page === 1 && list.length >= 4) {
             for (const { at, ...tile } of editorialTiles.slice(0, list.length >= 6 ? 3 : 2)) {
-                list.splice(Math.min(at, list.length), 0, { type: 'editorial', key: tile.id, ...tile });
+                list.splice(Math.min(at, list.length), 0, { key: tile.id, frase: true, ...tile });
             }
         }
         return list;
     }, [productos, showEditorial, hasActiveFilters]);
+    // Phrases that aren't on the board yet, to fill the spots where no photo fits.
+    const frasesLibres = useMemo(() => frasesRelleno.filter((f) => !items.some((it) => it.kind === f)), [items]);
 
     const filterPanel = (
         <div className="space-y-8">
@@ -393,13 +395,12 @@ export default function CatalogoTablero({
                 )}
 
                 {productos.data.length > 0 ? (
-                    <ProductMosaic items={items}>
+                    <ProductMosaic items={items} frasesLibres={frasesLibres.length}>
                         {(it) =>
-                            it.type === 'editorial' ? (
-                                <EditorialTile key={it.key} kind={it.kind} ratio={it.ratio} />
+                            it.frase ? (
+                                <EditorialTile kind={it.kind ?? frasesLibres[it.relleno % frasesLibres.length]} />
                             ) : (
                                 <ProductTile
-                                    key={it.key}
                                     producto={it.producto}
                                     categoria={nombreCategoria[it.producto.id_categoria]}
                                     active={active === it.producto.id}
