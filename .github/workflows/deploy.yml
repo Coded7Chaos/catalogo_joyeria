@@ -37,7 +37,17 @@ jobs:
           mkdir -p ~/.ssh
           echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -p ${{ secrets.SSH_PORT }} ${{ secrets.SSH_HOST }} >> ~/.ssh/known_hosts
+          # Hostinger a veces no responde a la primera: se insiste unos 5 minutos antes de rendirse.
+          for intento in 1 2 3 4 5 6 7 8; do
+            if ssh-keyscan -T 20 -p ${{ secrets.SSH_PORT }} ${{ secrets.SSH_HOST }} >> ~/.ssh/known_hosts && [ -s ~/.ssh/known_hosts ]; then
+              echo "El servidor respondió en el intento $intento."
+              exit 0
+            fi
+            echo "Intento $intento: el servidor no respondió."
+            sleep 20
+          done
+          echo "::error::Hostinger no respondió por SSH a esta máquina de GitHub (IP $(curl -s -m 10 https://api.ipify.org || echo desconocida)). Relanza el deploy; si se repite, pasa esta IP al soporte de Hostinger."
+          exit 1
 
       # Las rutas que empiezan con "/" solo aplican a la raíz del proyecto. Lo excluido
       # tampoco se borra en el servidor: .env, storage (fotos subidas, logs, sesiones),
