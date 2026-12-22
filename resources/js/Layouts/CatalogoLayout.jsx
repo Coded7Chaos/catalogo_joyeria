@@ -159,7 +159,7 @@ export default function CatalogoLayout({ children, transparentHeader = false }) 
                     solid ? 'bg-white text-tinta shadow-[0_1px_0_rgba(83,19,30,0.1)]' : 'bg-transparent text-white'
                 }`}
             >
-                <div className="mx-auto flex h-[73px] max-w-[1440px] items-center gap-4 px-5 sm:px-8">
+                <div className="mx-auto flex h-[73px] max-w-[1440px] items-center gap-2 px-5 min-[375px]:gap-4 sm:px-8">
                     <button
                         aria-label="Menú"
                         onClick={() => setMobileMenuOpen((m) => !m)}
@@ -167,13 +167,13 @@ export default function CatalogoLayout({ children, transparentHeader = false }) 
                     >
                         {mobileMenuOpen ? <CloseIcon width={26} height={26} /> : <MenuIcon />}
                     </button>
-                    <Link href="/" aria-label={`${marca}, inicio`}>
+                    <Link href="/" aria-label={`${marca}, inicio`} className="shrink-0">
                         <Brand className="text-[19px] sm:text-[24px]" />
                     </Link>
 
-                    <div className="ml-auto flex shrink-0 items-center gap-3 sm:gap-5">
+                    <div className="ml-auto flex min-w-0 items-center gap-3 sm:gap-5">
                         {searchField(
-                            `hidden h-10 w-[260px] md:flex ${
+                            `hidden h-10 w-[260px] min-w-[7rem] md:flex ${
                                 solid
                                     ? 'border-tinta/15 bg-white text-tinta focus-within:border-vino focus-within:ring-1 focus-within:ring-vino/25'
                                     : 'border-white/50 bg-white/10 text-white backdrop-blur-sm focus-within:border-white focus-within:bg-white/20'
@@ -185,7 +185,7 @@ export default function CatalogoLayout({ children, transparentHeader = false }) 
                         <span className={`hidden h-8 w-px sm:block ${solid ? 'bg-tinta/15' : 'bg-white/40'}`} />
 
                         {user ? (
-                            <div className="relative" ref={userMenuRef}>
+                            <div className="relative shrink-0" ref={userMenuRef}>
                                 <button
                                     onClick={() => setUserMenuOpen(!userMenuOpen)}
                                     className="flex items-center gap-2"
@@ -198,7 +198,7 @@ export default function CatalogoLayout({ children, transparentHeader = false }) 
                                     >
                                         {user.nombre?.charAt(0)?.toUpperCase()}
                                     </span>
-                                    <span className="hidden text-sm md:block">{user.nombre}</span>
+                                    <span className="hidden max-w-[10rem] truncate text-sm md:block">{user.nombre}</span>
                                 </button>
 
                                 {userMenuOpen && (
@@ -233,7 +233,7 @@ export default function CatalogoLayout({ children, transparentHeader = false }) 
                                 )}
                             </div>
                         ) : (
-                            <div className="hidden items-center gap-4 md:flex">
+                            <div className="hidden shrink-0 items-center gap-4 whitespace-nowrap md:flex">
                                 <Link href="/login" className="text-sm opacity-80 transition-opacity hover:opacity-100">
                                     Iniciar sesión
                                 </Link>

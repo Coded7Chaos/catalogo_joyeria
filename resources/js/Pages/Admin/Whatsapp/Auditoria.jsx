@@ -13,7 +13,7 @@ function momento(iso) {
     return new Date(iso).toLocaleString('es-BO', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-const campo = 'rounded-full border border-joya-border bg-white px-4 py-2 text-sm focus:border-vino focus:ring-2 focus:ring-vino/25';
+const campo = 'max-w-full rounded-full border border-joya-border bg-white px-4 py-2 text-sm focus:border-vino focus:ring-2 focus:ring-vino/25';
 
 function Valor({ valor, formato }) {
     if (valor === null || valor === undefined || valor === '') return <span className="italic text-joya-gray">vacío</span>;

@@ -9,6 +9,14 @@
 
     body {
         @apply text-tinta;
+        /* Long words and links (names, emails, addresses) break instead of pushing the page sideways. */
+        overflow-wrap: break-word;
+    }
+
+    /* What is inside a grid never makes it wider than the screen. Without this, Safari (iPhone) stretches
+       the whole page to fit, for example, a long row of photos. Any min-w-* class still wins. */
+    :where(.grid, .inline-grid) > :where(*) {
+        min-width: 0;
     }
 }
 
